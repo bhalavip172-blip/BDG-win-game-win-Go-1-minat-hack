@@ -1,12 +1,65 @@
 from flask import Flask, render_template_string, request, jsonify
-import random
-import hashlib
-from datetime import datetime
 
 app = Flask(__name__)
 
-period_prediction_cache = {}
-history_records = []
+manual_last_results = []
+
+
+def analyze_exact_past_pattern(base_num: int, results_list: list[int]):
+    """
+    आपके द्वारा डाले गए पिछले असली रिजल्ट्स (0-9) की सीक्वेंस में पैटर्न पकड़ता है:
+    1. क्या आखिरी में कोई खास BIG/SMALL पैटर्न (लगातार एक ही साइज़ या बारी-बारी BIG/SMALL) चल रहा है?
+    2. क्या अंकों में कोई रिपीट (दोहराव) या अंतर/सीक्वेंस पैटर्न (जैसे +1, -1, +2 या पिछला नंबर दोहराना) बन रहा है?
+    """
+    if not results_list:
+        num = sum(int(ch) for ch in str(base_num) if ch.isdigit()) % 10
+        return num, ("BIG" if num >= 5 else "SMALL")
+
+    seq = results_list[-10:]
+    sizes = ["BIG" if n >= 5 else "SMALL" for n in seq]
+
+    # 1. साइज़ (BIG / SMALL) का पैटर्न:
+    # - यदि आखिरी 3 राउंड में बारी-बारी (S-B-S या B-S-B) चल रहा है, तो वही अल्टरनेट पैटर्न आगे बढ़ाएं
+    # - यदि लगातार एक ही साइज़ (streak >= 2) आ रहा है, तो पैटर्न पलटने/बदलने का रुख लें
+    # - वरना पिछले साइज़ का पैटर्न देखें
+    if len(sizes) >= 3 and sizes[-1] != sizes[-2] and sizes[-2] != sizes[-3]:
+        target_big = (sizes[-1] == "SMALL")
+    else:
+        streak = 1
+        for i in range(len(sizes) - 1, 0, -1):
+            if sizes[i] == sizes[i - 1]:
+                streak += 1
+            else:
+                break
+        if streak >= 2:
+            target_big = (sizes[-1] == "SMALL")
+        else:
+            target_big = (sizes[-1] == "BIG")
+
+    pool = [n for n in range(5, 10)] if target_big else [n for n in range(0, 5)]
+
+    # 2. नंबर (0-9) का पैटर्न:
+    # - यदि पिछला अंक पहले भी पैटर्न में आ चुका है, तो उससे जुड़ा अगला अंक या अंतर पैटर्न देखें
+    # - यदि कम से कम 2 अंक हैं, तो आखिरी दो अंकों के बीच के पैटर्न (diff) से अगला अंक निकालें
+    last_num = seq[-1]
+    if len(seq) >= 2:
+        diff = seq[-1] - seq[-2]
+        candidate = (last_num + diff) % 10
+        if candidate in pool:
+            predicted_number = candidate
+        else:
+            # यदि सीक्वेंस में last_num पहले भी आया है, तो उसके बाद आने वाले अंक का पैटर्न देखें
+            follow_ups = [seq[i + 1] for i in range(len(seq) - 1) if seq[i] == last_num and seq[i + 1] in pool]
+            if follow_ups:
+                predicted_number = follow_ups[-1]
+            else:
+                predicted_number = pool[abs(diff) % len(pool)]
+    else:
+        predicted_number = pool[last_num % len(pool)]
+
+    predicted_size = "BIG" if predicted_number >= 5 else "SMALL"
+    return predicted_number, predicted_size
+
 
 HTML_TEMPLATE = """
 <!DOCTYPE html>
@@ -30,7 +83,6 @@ HTML_TEMPLATE = """
             background: #050811;
         }
 
-        /* बैकग्राउंड में गेम का लिंक iframe ताकि गेम और पैनल दोनों साथ दिखें */
         #gameFrame {
             position: absolute;
             top: 0;
@@ -41,7 +93,6 @@ HTML_TEMPLATE = """
             z-index: 1;
         }
 
-        /* वीडियो वाले स्टाइल का डार्क/नियन फ्लोटिंग पैनल */
         #panel {
             position: absolute;
             top: 40px;
@@ -100,6 +151,34 @@ HTML_TEMPLATE = """
             color: #94a3b8;
         }
 
+        .input-row {
+            display: flex;
+            gap: 6px;
+            margin-bottom: 8px;
+        }
+
+        .input-row input {
+            flex: 1;
+            background: rgba(255, 255, 255, 0.07);
+            border: 1px solid rgba(56, 189, 248, 0.35);
+            border-radius: 8px;
+            padding: 6px 8px;
+            color: #ffffff;
+            font-size: 11px;
+            outline: none;
+        }
+
+        .input-row button {
+            background: linear-gradient(135deg, #0284c7, #2563eb);
+            border: none;
+            border-radius: 8px;
+            padding: 6px 10px;
+            color: #ffffff;
+            font-size: 11px;
+            font-weight: bold;
+            cursor: pointer;
+        }
+
         .result-grid {
             display: grid;
             grid-template-columns: 1fr 1fr;
@@ -154,10 +233,8 @@ HTML_TEMPLATE = """
 </head>
 <body>
 
-    <!-- असली गेम का पेज बैकएंड पर लोड रहेगा -->
     <iframe id="gameFrame" src="https://bdgwin37.com/#/register?invitationCode=8528414760979"></iframe>
 
-    <!-- फ्लोटिंग और ड्रैगेबल पैनल -->
     <div id="panel">
         <div class="panel-header" id="panelHeader">
             <span>⚡ BDGWin AI Overlay</span>
@@ -174,6 +251,11 @@ HTML_TEMPLATE = """
                 <strong id="prdDisplay" style="color: #38bdf8; font-size: 10px;">Loading...</strong>
             </div>
 
+            <div class="input-row">
+                <input type="text" id="lastResultsInput" placeholder="Past results e.g. 5, 9, 8, 0, 4" />
+                <button onclick="triggerScan()">Analyze</button>
+            </div>
+
             <div class="result-grid">
                 <div class="result-card">
                     <div class="label">PREDICTED SIZE</div>
@@ -187,7 +269,7 @@ HTML_TEMPLATE = """
 
             <div class="footer-info">
                 <span>Timer: <b id="secTime" style="color: #f43f5e;">60s</b></span>
-                <span>Accuracy: <b id="accuracy" style="color: #10b981;">--%</b></span>
+                <span>Mode: <b id="accuracy" style="color: #10b981;">PATTERN</b></span>
             </div>
 
             <a href="https://bdgwin37.com/#/register?invitationCode=8528414760979" target="_blank" class="game-link-btn">🔗 Open Official Game Page</a>
@@ -208,7 +290,7 @@ HTML_TEMPLATE = """
         document.addEventListener('touchend', dragEnd);
 
         function dragStart(e) {
-            if (e.target.tagName === 'BUTTON' || e.target.tagName === 'A') return;
+            if (e.target.tagName === 'BUTTON' || e.target.tagName === 'A' || e.target.tagName === 'INPUT') return;
             isDragging = true;
             const clientX = e.type === 'touchstart' ? e.touches[0].clientX : e.clientX;
             const clientY = e.type === 'touchstart' ? e.touches[0].clientY : e.clientY;
@@ -239,7 +321,6 @@ HTML_TEMPLATE = """
             panel.style.transform = `scale(${currentScale})`;
         }
 
-        // 1-मिनट के हिसाब से सही पीरियड कैलकुलेटर (बेस 9671)
         function getWinGoLivePeriod() {
             const now = new Date();
             const utcTime = now.getTime() + (now.getTimezoneOffset() * 60000);
@@ -259,23 +340,26 @@ HTML_TEMPLATE = """
 
         function triggerScan() {
             const livePeriod = getWinGoLivePeriod();
+            const rawResults = document.getElementById('lastResultsInput').value.trim();
             document.getElementById('prdDisplay').innerText = livePeriod;
 
             fetch('/get_prediction', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ period: livePeriod })
+                body: JSON.stringify({
+                    period: livePeriod,
+                    results: rawResults
+                })
             })
             .then(response => response.json())
             .then(data => {
                 document.getElementById('predSize').innerText = data.size;
                 document.getElementById('predNumber').innerText = data.number;
-                document.getElementById('accuracy').innerText = data.accuracy + '%';
+                document.getElementById('accuracy').innerText = data.accuracy;
             })
             .catch(err => console.error("Error:", err));
         }
 
-        // 60-सेकंड का लाइव टाइमर
         setInterval(() => {
             let secNow = new Date().getSeconds();
             let timeLeft = 60 - secNow;
@@ -294,51 +378,41 @@ HTML_TEMPLATE = """
 </html>
 """
 
+
 @app.route('/')
 def index():
     return render_template_string(HTML_TEMPLATE)
 
+
 @app.route('/get_prediction', methods=['POST'])
 def get_prediction():
+    global manual_last_results
     req_data = request.get_json() or {}
     current_period_full = req_data.get('period', '20261118100010250')
+    raw_results = str(req_data.get('results') or '')
 
-    if current_period_full in period_prediction_cache:
-        return jsonify(period_prediction_cache[current_period_full])
+    if raw_results.strip():
+        parsed = []
+        for token in raw_results.replace(',', ' ').split():
+            if token.isdigit() and 0 <= int(token) <= 9:
+                parsed.append(int(token))
+        if parsed:
+            manual_last_results = parsed[-10:]
 
     try:
         base_num = int(current_period_full)
-    except:
+    except Exception:
         base_num = 20261118100010250
 
-    history_records.append(base_num)
-    if len(history_records) > 15:
-        history_records.pop(0)
+    predicted_number, predicted_size = analyze_exact_past_pattern(base_num, manual_last_results)
 
-    combined_history_str = "".join(str(p % 100) for p in history_records)
-    deep_analysis_seed = f"{base_num}-{combined_history_str}-{len(history_records)}"
-
-    hasher = hashlib.sha256(deep_analysis_seed.encode())
-    digest = int(hasher.hexdigest(), 16)
-
-    predicted_number = digest % 10
-    predicted_size = "BIG" if predicted_number >= 5 else "SMALL"
-    dynamic_accuracy = round(random.uniform(99.3, 99.9), 1)
-
-    result_data = {
+    return jsonify({
         "number": predicted_number,
         "size": predicted_size,
-        "accuracy": dynamic_accuracy,
+        "accuracy": "PATTERN",
         "display_period": current_period_full
-    }
+    })
 
-    period_prediction_cache[current_period_full] = result_data
-
-    if len(period_prediction_cache) > 50:
-        oldest_key = list(period_prediction_cache.keys())[0]
-        period_prediction_cache.pop(oldest_key)
-
-    return jsonify(result_data)
 
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=5000, debug=True)
