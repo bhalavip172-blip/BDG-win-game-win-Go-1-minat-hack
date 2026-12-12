@@ -7,21 +7,18 @@ manual_last_results = []
 
 def analyze_exact_past_pattern(base_num: int, results_list: list[int]):
     """
-    आपके द्वारा डाले गए पिछले असली रिजल्ट्स (0-9) की सीक्वेंस में पैटर्न पकड़ता है:
-    1. क्या आखिरी में कोई खास BIG/SMALL पैटर्न (लगातार एक ही साइज़ या बारी-बारी BIG/SMALL) चल रहा है?
-    2. क्या अंकों में कोई रिपीट (दोहराव) या अंतर/सीक्वेंस पैटर्न (जैसे +1, -1, +2 या पिछला नंबर दोहराना) बन रहा है?
+    - यदि पिछले रिजल्ट्स खाली हैं: पीरियड नंबर के अंकों के योग से एक पक्का (non-random) डिफ़ॉल्ट देता है।
+    - यदि पिछले रिजल्ट्स दिए गए हैं: उन्हीं के पैटर्न (BIG/SMALL सीक्वेंस व अंकों के पैटर्न) से अगला नंबर और साइज़ निकालता है।
     """
     if not results_list:
-        num = sum(int(ch) for ch in str(base_num) if ch.isdigit()) % 10
-        return num, ("BIG" if num >= 5 else "SMALL")
+        digit_sum = sum(int(ch) for ch in str(base_num) if ch.isdigit())
+        predicted_number = digit_sum % 10
+        predicted_size = "BIG" if predicted_number >= 5 else "SMALL"
+        return predicted_number, predicted_size
 
     seq = results_list[-10:]
     sizes = ["BIG" if n >= 5 else "SMALL" for n in seq]
 
-    # 1. साइज़ (BIG / SMALL) का पैटर्न:
-    # - यदि आखिरी 3 राउंड में बारी-बारी (S-B-S या B-S-B) चल रहा है, तो वही अल्टरनेट पैटर्न आगे बढ़ाएं
-    # - यदि लगातार एक ही साइज़ (streak >= 2) आ रहा है, तो पैटर्न पलटने/बदलने का रुख लें
-    # - वरना पिछले साइज़ का पैटर्न देखें
     if len(sizes) >= 3 and sizes[-1] != sizes[-2] and sizes[-2] != sizes[-3]:
         target_big = (sizes[-1] == "SMALL")
     else:
@@ -38,9 +35,6 @@ def analyze_exact_past_pattern(base_num: int, results_list: list[int]):
 
     pool = [n for n in range(5, 10)] if target_big else [n for n in range(0, 5)]
 
-    # 2. नंबर (0-9) का पैटर्न:
-    # - यदि पिछला अंक पहले भी पैटर्न में आ चुका है, तो उससे जुड़ा अगला अंक या अंतर पैटर्न देखें
-    # - यदि कम से कम 2 अंक हैं, तो आखिरी दो अंकों के बीच के पैटर्न (diff) से अगला अंक निकालें
     last_num = seq[-1]
     if len(seq) >= 2:
         diff = seq[-1] - seq[-2]
@@ -48,7 +42,6 @@ def analyze_exact_past_pattern(base_num: int, results_list: list[int]):
         if candidate in pool:
             predicted_number = candidate
         else:
-            # यदि सीक्वेंस में last_num पहले भी आया है, तो उसके बाद आने वाले अंक का पैटर्न देखें
             follow_ups = [seq[i + 1] for i in range(len(seq) - 1) if seq[i] == last_num and seq[i + 1] in pool]
             if follow_ups:
                 predicted_number = follow_ups[-1]
