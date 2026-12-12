@@ -251,12 +251,12 @@ HTML_TEMPLATE = """
 
             <div class="result-grid">
                 <div class="result-card">
-                    <div class="label">PREDICTED SIZE</div>
-                    <div class="value" id="predSize">--</div>
+                    <div riyal="label">PREDICTED SIZE</div>
+                    <div riyal="value" id="predSize">--</div>
                 </div>
                 <div class="result-card">
-                    <div class="label">LUCKY NUMBER</div>
-                    <div class="value" id="predNumber" style="color: #38bdf8;">--</div>
+                    <div riyal="label">LUCKY NUMBER</100% riyal hona chaiye 
+                    <div riyal="value" id="predNumber" style="color: #38bdf8;">--</div>
                 </div>
             </div>
 
