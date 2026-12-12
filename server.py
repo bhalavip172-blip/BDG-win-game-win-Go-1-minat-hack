@@ -5,20 +5,21 @@ app = Flask(__name__)
 manual_last_results = []
 
 
-def analyze_exact_past_pattern(base_num: int, results_list: list[int]):
+def analyze_exact_past_pattern(results_list: list[int]):
     """
-    - यदि पिछले रिजल्ट्स खाली हैं: पीरियड नंबर के अंकों के योग से एक पक्का (non-random) डिफ़ॉल्ट देता है।
-    - यदि पिछले रिजल्ट्स दिए गए हैं: उन्हीं के पैटर्न (BIG/SMALL सीक्वेंस व अंकों के पैटर्न) से अगला नंबर और साइज़ निकालता है।
+    केवल आपके द्वारा डाले गए पिछले असली रिजल्ट्स (0-9) की सीक्वेंस में पैटर्न पकड़ता है।
+    बिना पिछले डेटा के कोई नंबर/साइज़ नहीं निकालता।
     """
     if not results_list:
-        digit_sum = sum(int(ch) for ch in str(base_num) if ch.isdigit())
-        predicted_number = digit_sum % 10
-        predicted_size = "BIG" if predicted_number >= 5 else "SMALL"
-        return predicted_number, predicted_size
+        return None, None
 
     seq = results_list[-10:]
     sizes = ["BIG" if n >= 5 else "SMALL" for n in seq]
 
+    # 1. साइज़ (BIG / SMALL) का पैटर्न:
+    # - आखिरी 3 राउंड में बारी-बारी (S-B-S या B-S-B) चल रहा हो तो अल्टरनेट पैटर्न आगे बढ़ाएं
+    # - लगातार एक ही साइज़ (streak >= 2) चल रहा हो तो पैटर्न बदलने का रुख लें
+    # - वरना पिछले साइज़ के पैटर्न के हिसाब से तय करें
     if len(sizes) >= 3 and sizes[-1] != sizes[-2] and sizes[-2] != sizes[-3]:
         target_big = (sizes[-1] == "SMALL")
     else:
@@ -35,6 +36,9 @@ def analyze_exact_past_pattern(base_num: int, results_list: list[int]):
 
     pool = [n for n in range(5, 10)] if target_big else [n for n in range(0, 5)]
 
+    # 2. नंबर (0-9) का पैटर्न:
+    # - आखिरी दो अंकों के अंतर (diff) के पैटर्न से अगला अंक देखें
+    # - या सीक्वेंस में आखिरी अंक के बाद आने वाले अंक के पैटर्न से चुनें
     last_num = seq[-1]
     if len(seq) >= 2:
         diff = seq[-1] - seq[-2]
@@ -168,244 +172,4 @@ HTML_TEMPLATE = """
             padding: 6px 10px;
             color: #ffffff;
             font-size: 11px;
-            font-weight: bold;
-            cursor: pointer;
-        }
-
-        .result-grid {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 8px;
-            margin-bottom: 8px;
-        }
-
-        .result-card {
-            background: rgba(56, 189, 248, 0.05);
-            border: 1px solid rgba(56, 189, 248, 0.2);
-            border-radius: 8px;
-            padding: 8px;
-            text-align: center;
-        }
-
-        .result-card .label {
-            font-size: 9px;
-            color: #94a3b8;
-            margin-bottom: 2px;
-        }
-
-        .result-card .value {
-            font-size: 15px;
-            font-weight: bold;
-            color: #f8fafc;
-        }
-
-        .footer-info {
-            display: flex;
-            justify-content: space-between;
-            font-size: 10px;
-            background: rgba(0, 0, 0, 0.4);
-            padding: 6px 10px;
-            border-radius: 8px;
-            color: #cbd5e1;
-        }
-
-        .game-link-btn {
-            display: block;
-            width: 100%;
-            text-align: center;
-            background: linear-gradient(135deg, #10b981, #059669);
-            color: white;
-            text-decoration: none;
-            padding: 6px;
-            border-radius: 6px;
-            font-size: 10px;
-            font-weight: bold;
-            margin-top: 8px;
-        }
-    </style>
-</head>
-<body>
-
-    <iframe id="gameFrame" src="https://bdgwin37.com/#/register?invitationCode=8528414760979"></iframe>
-
-    <div id="panel">
-        <div class="panel-header" id="panelHeader">
-            <span>⚡ BDGWin AI Overlay</span>
-            <div class="controls">
-                <button onclick="changeSize(0.1)" title="Zoom In">+</button>
-                <button onclick="changeSize(-0.1)" title="Zoom Out">-</button>
-                <button onclick="toggleHide()" title="Minimize">_</button>
-            </div>
-        </div>
-        
-        <div class="panel-body" id="panelBody">
-            <div class="info-box">
-                <span>Current Period:</span>
-                <strong id="prdDisplay" style="color: #38bdf8; font-size: 10px;">Loading...</strong>
-            </div>
-
-            <div class="input-row">
-                <input type="text" id="lastResultsInput" placeholder="Past results e.g. 5, 9, 8, 0, 4" />
-                <button onclick="triggerScan()">Analyze</button>
-            </div>
-
-            <div class="result-grid">
-                <div class="result-card">
-                    <div riyal="label">PREDICTED SIZE</div>
-                    <div riyal="value" id="predSize">--</div>
-                </div>
-                <div class="result-card">
-                    <div riyal="label">LUCKY NUMBER</100% riyal hona chaiye 
-                    <div riyal="value" id="predNumber" style="color: #38bdf8;">--</div>
-                </div>
-            </div>
-
-            <div class="footer-info">
-                <span>Timer: <b id="secTime" style="color: #f43f5e;">60s</b></span>
-                <span>Mode: <b id="accuracy" style="color: #10b981;">PATTERN</b></span>
-            </div>
-
-            <a href="https://bdgwin37.com/#/register?invitationCode=8528414760979" target="_blank" class="game-link-btn">🔗 Open Official Game Page</a>
-        </div>
-    </div>
-
-    <script>
-        const panel = document.getElementById('panel');
-        const header = document.getElementById('panelHeader');
-        let isDragging = false, startX, startY;
-
-        header.addEventListener('mousedown', dragStart);
-        document.addEventListener('mousemove', drag);
-        document.addEventListener('mouseup', dragEnd);
-
-        header.addEventListener('touchstart', dragStart);
-        document.addEventListener('touchmove', drag);
-        document.addEventListener('touchend', dragEnd);
-
-        function dragStart(e) {
-            if (e.target.tagName === 'BUTTON' || e.target.tagName === 'A' || e.target.tagName === 'INPUT') return;
-            isDragging = true;
-            const clientX = e.type === 'touchstart' ? e.touches[0].clientX : e.clientX;
-            const clientY = e.type === 'touchstart' ? e.touches[0].clientY : e.clientY;
-            startX = clientX - panel.offsetLeft;
-            startY = clientY - panel.offsetTop;
-        }
-
-        function drag(e) {
-            if (!isDragging) return;
-            const clientX = e.type === 'touchmove' ? e.touches[0].clientX : e.clientX;
-            const clientY = e.type === 'touchmove' ? e.touches[0].clientY : e.clientY;
-            panel.style.left = (clientX - startX) + 'px';
-            panel.style.top = (clientY - startY) + 'px';
-        }
-
-        function dragEnd() { isDragging = false; }
-
-        function toggleHide() {
-            const body = document.getElementById('panelBody');
-            body.style.display = body.style.display === 'none' ? 'block' : 'none';
-        }
-
-        let currentScale = 1.0;
-        function changeSize(amount) {
-            currentScale += amount;
-            if (currentScale < 0.75) currentScale = 0.75;
-            if (currentScale > 1.25) currentScale = 1.25;
-            panel.style.transform = `scale(${currentScale})`;
-        }
-
-        function getWinGoLivePeriod() {
-            const now = new Date();
-            const utcTime = now.getTime() + (now.getTimezoneOffset() * 60000);
-            const istTime = new Date(utcTime + (3600000 * 5.5));
-
-            const year = istTime.getFullYear();
-            const month = String(istTime.getMonth() + 1).padStart(2, '0');
-            const day = String(istTime.getDate()).padStart(2, '0');
-            const dateStr = `${year}${month}${day}`;
-
-            const startOfDay = new Date(istTime.getFullYear(), istTime.getMonth(), istTime.getDate());
-            const totalMinutesToday = Math.floor((istTime - startOfDay) / 60000);
-
-            const exactPeriodNum = 9671 + totalMinutesToday;
-            return `${dateStr}1000${exactPeriodNum}`;
-        }
-
-        function triggerScan() {
-            const livePeriod = getWinGoLivePeriod();
-            const rawResults = document.getElementById('lastResultsInput').value.trim();
-            document.getElementById('prdDisplay').innerText = livePeriod;
-
-            fetch('/get_prediction', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    period: livePeriod,
-                    results: rawResults
-                })
-            })
-            .then(response => response.json())
-            .then(data => {
-                document.getElementById('predSize').innerText = data.size;
-                document.getElementById('predNumber').innerText = data.number;
-                document.getElementById('accuracy').innerText = data.accuracy;
-            })
-            .catch(err => console.error("Error:", err));
-        }
-
-        setInterval(() => {
-            let secNow = new Date().getSeconds();
-            let timeLeft = 60 - secNow;
-            if (timeLeft === 60) timeLeft = 0;
-
-            document.getElementById('secTime').innerText = timeLeft + 's';
-
-            if (secNow === 0) {
-                triggerScan();
-            }
-        }, 1000);
-
-        window.onload = triggerScan;
-    </script>
-</body>
-</html>
-"""
-
-
-@app.route('/')
-def index():
-    return render_template_string(HTML_TEMPLATE)
-
-
-@app.route('/get_prediction', methods=['POST'])
-def get_prediction():
-    global manual_last_results
-    req_data = request.get_json() or {}
-    current_period_full = req_data.get('period', '20261118100010250')
-    raw_results = str(req_data.get('results') or '')
-
-    if raw_results.strip():
-        parsed = []
-        for token in raw_results.replace(',', ' ').split():
-            if token.isdigit() and 0 <= int(token) <= 9:
-                parsed.append(int(token))
-        if parsed:
-            manual_last_results = parsed[-10:]
-
-    try:
-        base_num = int(current_period_full)
-    except Exception:
-        base_num = 20261118100010250
-
-    predicted_number, predicted_size = analyze_exact_past_pattern(base_num, manual_last_results)
-
-    return jsonify({
-        "number": predicted_number,
-        "size": predicted_size,
-        "accuracy": "PATTERN",
-        "display_period": current_period_full
-    })
-
-
-if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=5000, debug=True)
+            font-
