@@ -1,175 +1,172 @@
-from flask import Flask, render_template_string, request, jsonify
 from collections import Counter
+from flask import Flask, render_template_string, request, jsonify
+import hashlib
+import json
 import os
-import re
+import time
 
 app = Flask(__name__)
 
-# आपके 10 स्क्रीनशॉट (Period 20261212100010349 से 20261212100010448 तक, पुराने से नए क्रम में)
-DEFAULT_HISTORY = [
-    7, 2, 4, 5, 2, 3, 7, 9, 5, 8,
-    2, 8, 9, 1, 6, 9, 0, 2, 4, 0,
-    0, 8, 6, 2, 5, 4, 0, 7, 3, 0,
-    4, 1, 3, 3, 7, 5, 6, 1, 6, 1,
-    3, 4, 2, 4, 2, 0, 5, 8, 2, 0,
-    5, 3, 7, 8, 0, 2, 4, 2, 6, 7,
-    9, 3, 5, 7, 7, 0, 3, 0, 1, 0,
-    3, 1, 5, 6, 7, 7, 5, 7, 1, 7,
-    9, 8, 5, 7, 3, 9, 3, 0, 2, 7,
-    0, 4, 8, 6, 6, 5, 1, 3, 0, 7,
-]
+STORE_FILE = "analyzer_store.json"
 
-history_numbers = list(DEFAULT_HISTORY)
+MODE_SPANS = {
+    "30s": 30,
+    "1m": 60,
+    "3m": 180,
+    "5m": 300,
+}
 
-
-def parse_digits(raw_text):
-    return [int(ch) for ch in re.findall(r"[0-9]", str(raw_text))]
+DEFAULT_STORE = {
+    "modes": {
+        "30s": {"period": "20261212100020551", "last10_raw": "", "history": []},
+        "1m": {"period": "20261212100010551", "last10_raw": "", "history": []},
+        "3m": {"period": "20261212100030551", "last10_raw": "", "history": []},
+        "5m": {"period": "20261212100050551", "last10_raw": "", "history": []},
+    }
+}
 
 
-def size_of_digit(n):
-    return "BIG" if n >= 5 else "SMALL"
+def number_to_color_size(num: int):
+    if num in (0, 5):
+        color = "violet"
+    elif num % 2 == 1:
+        color = "green"
+    else:
+        color = "red"
+    size = "BIG" if num >= 5 else "SMALL"
+    return color, size
 
 
-def filter_and_match_five_pattern(nums, pattern_len=5):
-    n = len(nums)
-    recent_pat = nums[-pattern_len:] if n >= pattern_len else nums
+def parse_last_10(raw_text: str):
+    if not raw_text:
+        return []
+    cleaned = raw_text.replace(",", " ").replace("\n", " ")
+    nums = []
+    for token in cleaned.split():
+        if token.isdigit():
+            val = int(token)
+            if 0 <= val <= 9:
+                nums.append(val)
+    return nums[-10:]
 
-    if n < pattern_len + 1 or pattern_len < 2:
+
+def analyze_collection(period: str, nums: list[int]):
+    """
+    पिछले 10 नंबरों के कलेक्शन (frequency, BIG/SMALL संतुलन, odd/even और period)
+    के आधार पर अगला नंबर, कलर और साइज़ निकालता है (कोई random नहीं)।
+    """
+    if not nums:
+        digest = int(hashlib.sha256(period.encode("utf-8")).hexdigest(), 16)
+        num = digest % 10
+        color, size = number_to_color_size(num)
         return {
-            "found": False,
-            "recent_pattern": recent_pat,
-            "next_number": None,
-            "next_size": None,
-            "match_mode": "NONE",
-            "matched_positions": [],
-            "pattern_big_pct": 0.0,
-            "pattern_small_pct": 0.0,
-            "match_total": 0,
-            "reason": "पर्याप्त डेटा डालें।"
+            "number": num,
+            "color": color,
+            "size": size,
+            "reason": "केवल पीरियड नंबर के आधार पर अनुमान",
         }
 
-    # 1. पहले सटीक 5-अंक (या चुने गए पैटर्न) का मिलान छांटें
-    exact_next = []
-    exact_positions = []
-    for idx in range(n - pattern_len - 1, -1, -1):
-        if nums[idx:idx + pattern_len] == recent_pat:
-            exact_next.append(nums[idx + pattern_len])
-            exact_positions.append(n - pattern_len - idx)
+    counts = Counter(nums)
+    big_count = sum(1 for n in nums if n >= 5)
+    small_count = len(nums) - big_count
+    odd_count = sum(1 for n in nums if n % 2 == 1)
+    even_count = len(nums) - odd_count
 
-    if exact_next:
-        m_total = len(exact_next)
-        big_hits = sum(1 for x in exact_next if x >= 5)
-        big_pct = round((big_hits / m_total) * 100, 1)
-        small_pct = round(100.0 - big_pct, 1)
-        best_next = exact_next[0]
-        return {
-            "found": True,
-            "recent_pattern": recent_pat,
-            "next_number": best_next,
-            "next_size": size_of_digit(best_next),
-            "match_mode": "EXACT_DIGITS",
-            "matched_positions": exact_positions[:5],
-            "pattern_big_pct": big_pct,
-            "pattern_small_pct": small_pct,
-            "match_total": m_total,
-            "reason": (
-                f"सटीक पैटर्न {m_total} जगह मिला (कदम पीछे: {exact_positions[:5]}) -> "
-                f"नज़दीकी अगला: {best_next} ({size_of_digit(best_next)}) | BIG {big_pct}% / SMALL {small_pct}%"
-            )
-        }
+    # कम आए हुए नंबरों को प्राथमिकता + पीरियड नंबर का वेटेज
+    period_seed = sum(int(ch) * (idx + 1) for idx, ch in enumerate(period))
+    best_num = 0
+    best_score = None
 
-    # 2. सटीक अंक न मिलें तो BIG/SMALL आकार पैटर्न में छांटें
-    recent_sizes = [size_of_digit(x) for x in recent_pat]
-    all_sizes = [size_of_digit(x) for x in nums]
-    size_next = []
-    size_positions = []
+    for candidate in range(10):
+        freq = counts.get(candidate, 0)
+        cand_big = candidate >= 5
+        cand_odd = candidate % 2 == 1
 
-    for idx in range(n - pattern_len - 1, -1, -1):
-        if all_sizes[idx:idx + pattern_len] == recent_sizes:
-            size_next.append(nums[idx + pattern_len])
-            size_positions.append(n - pattern_len - idx)
+        # कम बार आए नंबर (due number) को ज़्यादा वेट
+        due_score = (len(nums) - freq) * 10
+        # BIG/SMALL संतुलन
+        balance_score = 6 if (big_count > small_count and not cand_big) or (small_count > big_count and cand_big) else 0
+        # ODD/EVEN संतुलन
+        parity_score = 4 if (odd_count > even_count and not cand_odd) or (even_count > odd_count and cand_odd) else 0
+        # हाल ही में आया नंबर तुरंत रिपीट न हो इसके लिए हल्का पेनल्टी
+        recent_penalty = -5 if nums[-1] == candidate else 0
+        # पीरियड नंबर से जुड़ा डिटरमिनिस्टिक टाई-ब्रेकर
+        tie_breaker = (period_seed + candidate * 7) % 11
 
-    if size_next:
-        m_total = len(size_next)
-        big_hits = sum(1 for x in size_next if x >= 5)
-        big_pct = round((big_hits / m_total) * 100, 1)
-        small_pct = round(100.0 - big_pct, 1)
-        best_next = size_next[0]
-        return {
-            "found": True,
-            "recent_pattern": recent_pat,
-            "next_number": best_next,
-            "next_size": size_of_digit(best_next),
-            "match_mode": "BIG_SMALL_PATTERN",
-            "matched_positions": size_positions[:5],
-            "pattern_big_pct": big_pct,
-            "pattern_small_pct": small_pct,
-            "match_total": m_total,
-            "reason": (
-                f"BIG/SMALL पैटर्न {m_total} जगह मिला (कदम पीछे: {size_positions[:5]}) -> "
-                f"नज़दीकी अगला: {best_next} ({size_of_digit(best_next)}) | BIG {big_pct}% / SMALL {small_pct}%"
-            )
-        }
+        total_score = due_score + balance_score + parity_score + recent_penalty + tie_breaker
+        if best_score is None or total_score > best_score:
+            best_score = total_score
+            best_num = candidate
 
+    color, size = number_to_color_size(best_num)
+    reason = f"10-Res: BIG {big_count}/SMALL {small_count}, ODD {odd_count}/EVEN {even_count}"
     return {
-        "found": False,
-        "recent_pattern": recent_pat,
-        "next_number": None,
-        "next_size": None,
-        "match_mode": "NONE",
-        "matched_positions": [],
-        "pattern_big_pct": 0.0,
-        "pattern_small_pct": 0.0,
-        "match_total": 0,
-        "reason": "इस 5-अंक के पैटर्न का पिछला मिलान नहीं मिला।"
+        "number": best_num,
+        "color": color,
+        "size": size,
+        "reason": reason,
     }
 
 
-def build_panel_payload(nums, pattern_len=5):
-    total = len(nums)
-    lookup = filter_and_match_five_pattern(nums, pattern_len)
+def build_history_from_list(period: str, nums: list[int]):
+    rows = []
+    try:
+        p_int = int(period)
+    except Exception:
+        p_int = 20261212100010551
 
-    if total == 0:
-        return {
-            "total": 0,
-            "last_5": [],
-            "lookup": lookup,
-            "recent_20_big_pct": 0.0,
-            "recent_20_small_pct": 0.0,
-            "streak_label": "--",
-            "top_digits": "--",
-            "preview": [],
-            "full_history": []
-        }
+    # nums में क्रम: पुराना -> नया (या जो डाला गया है), नवीनतम सबसे ऊपर दिखाएं
+    ordered = list(reversed(nums))
+    for idx, n in enumerate(ordered):
+        p_val = str(p_int - 1 - idx) if p_int - 1 - idx > 0 else f"R-{idx + 1}"
+        color, size = number_to_color_size(n)
+        rows.append({
+            "period": p_val,
+            "number": n,
+            "color": color,
+            "size": size,
+        })
+    return rows
 
-    r20 = nums[-20:]
-    r20_big = sum(1 for x in r20 if x >= 5)
-    r20_big_pct = round((r20_big / len(r20)) * 100, 1)
-    r20_small_pct = round(100.0 - r20_big_pct, 1)
 
-    sizes = [size_of_digit(x) for x in nums]
-    last_s = sizes[-1]
-    streak = 0
-    for s in reversed(sizes):
-        if s == last_s:
-            streak += 1
-        else:
-            break
+def load_store():
+    if os.path.exists(STORE_FILE):
+        try:
+            with open(STORE_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if "modes" in data:
+                    for m, d in DEFAULT_STORE["modes"].items():
+                        data["modes"].setdefault(m, json.loads(json.dumps(d)))
+                    return data
+        except Exception:
+            pass
+    return json.loads(json.dumps(DEFAULT_STORE))
 
-    freq = Counter(nums)
-    top_3 = sorted(range(10), key=lambda d: (-freq.get(d, 0), d))[:3]
-    top_str = ", ".join(f"{d} ({freq.get(d, 0)}x)" for d in top_3)
 
+def save_store(data):
+    tmp = STORE_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, STORE_FILE)
+
+
+store = load_store()
+
+
+def get_mode_payload(mode: str):
+    mdata = store["modes"][mode]
+    period = mdata.get("period", "20261212100010551")
+    raw_text = mdata.get("last10_raw", "")
+    nums = parse_last_10(raw_text)
+    analysis = analyze_collection(period, nums)
+    history = mdata.get("history") or build_history_from_list(period, nums)
     return {
-        "total": total,
-        "last_5": nums[-5:],
-        "lookup": lookup,
-        "recent_20_big_pct": r20_big_pct,
-        "recent_20_small_pct": r20_small_pct,
-        "streak_label": f"{last_s} ({streak}x)",
-        "top_digits": top_str,
-        "preview": nums[-25:],
-        "full_history": nums
+        "mode": mode,
+        "period": period,
+        "last10_raw": raw_text,
+        "parsed_count": len(nums),
+        "analysis": analysis,
+        "history": history,
     }
 
 
@@ -177,297 +174,522 @@ HTML_TEMPLATE = """
 <!DOCTYPE html>
 <html lang="hi">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>BDG Win 5-Pattern Panel</title>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>10-Result Collection Analyzer</title>
     <style>
-        * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
-        body, html { width: 100%; height: 100%; overflow: hidden; background: #050811; }
-        #gameFrame { position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: none; z-index: 1; }
-        #panel {
-            position: absolute; top: 18px; left: 18px; width: 395px; max-height: 94vh;
-            overflow-y: auto; background: rgba(10, 15, 30, 0.96); backdrop-filter: blur(16px);
-            border: 1px solid rgba(56, 189, 248, 0.6); border-radius: 16px;
-            box-shadow: 0 20px 45px rgba(0,0,0,0.85); color: #fff; z-index: 999999;
-            user-select: none; transform-origin: top left;
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            font-family: 'Segoe UI', Roboto, Arial, sans-serif;
         }
-        .panel-header {
-            padding: 10px 14px; background: linear-gradient(135deg, #0284c7, #1d4ed8);
-            border-top-left-radius: 15px; border-top-right-radius: 15px; cursor: move;
-            display: flex; justify-content: space-between; align-items: center; font-weight: bold; font-size: 12px;
+
+        body {
+            background: #eef1f6;
+            color: #1e293b;
+            display: flex;
+            justify-content: center;
+            padding: 14px 10px 84px;
         }
-        .controls button { background: none; border: none; color: white; cursor: pointer; font-size: 14px; margin-left: 6px; }
-        .panel-body { padding: 12px; }
-        .info-box {
-            background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08);
-            border-radius: 8px; padding: 6px 10px; margin-bottom: 8px; font-size: 11px;
-            display: flex; justify-content: space-between; align-items: center;
+
+        .app-container {
+            width: 100%;
+            max-width: 440px;
+            background: #f8fafc;
+            border-radius: 18px;
+            padding: 14px;
+            box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
+            border: 1px solid #e2e8f0;
         }
-        .info-box span { color: #94a3b8; }
-        .result-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
-        .result-card {
-            background: rgba(56,189,248,0.07); border: 1px solid rgba(56,189,248,0.25);
-            border-radius: 8px; padding: 8px; text-align: center;
+
+        .top-bar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 12px;
+            color: #64748b;
+            margin-bottom: 10px;
+            padding: 0 4px;
         }
-        .result-card .label { font-size: 9px; color: #94a3b8; margin-bottom: 2px; }
-        .result-card .value { font-size: 15px; font-weight: bold; color: #f8fafc; }
-        .box {
-            background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08);
-            border-radius: 8px; padding: 8px; margin-bottom: 8px;
+
+        .card {
+            background: #ffffff;
+            border-radius: 14px;
+            padding: 12px 14px;
+            margin-bottom: 12px;
+            box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+            border: 1px solid #f1f5f9;
         }
-        .box label { display: block; font-size: 10px; color: #cbd5e1; margin-bottom: 5px; }
-        .quick-row { display: flex; gap: 6px; }
-        .quick-row input {
-            width: 85px; padding: 5px 8px; border-radius: 6px;
-            border: 1px solid rgba(148,163,184,0.35); background: rgba(15,23,42,0.92); color: #fff; font-size: 11px;
+
+        .vip-card {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 13px;
+            font-weight: 700;
+            color: #0f172a;
         }
-        .quick-row button {
-            flex: 1; padding: 5px 8px; border-radius: 6px; border: none;
-            background: #10b981; color: #fff; font-size: 10.5px; font-weight: bold; cursor: pointer;
+
+        .vip-card span.exp {
+            font-size: 12px;
+            font-weight: 500;
+            color: #64748b;
         }
-        .box textarea {
-            width: 100%; height: 52px; padding: 6px 8px; border-radius: 6px;
-            border: 1px solid rgba(148,163,184,0.35); background: rgba(15,23,42,0.92); color: #fff; font-size: 10.5px; resize: vertical;
+
+        .status-strip {
+            background: #ecfdf5;
+            border: 1px solid #a7f3d0;
+            color: #047857;
+            font-size: 12px;
+            font-weight: 700;
+            border-radius: 12px;
+            padding: 10px 14px;
+            margin-bottom: 12px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
         }
-        .row-controls { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 6px; font-size: 10px; }
-        .row-controls select {
-            background: #0f172a; color: #fff; border: 1px solid rgba(148,163,184,0.35); border-radius: 6px; padding: 4px 6px; font-size: 10px;
+
+        .server-box {
+            background: linear-gradient(135deg, #d1fae5, #e2e8f0);
+            border-radius: 14px;
+            padding: 12px 14px;
+            margin-bottom: 12px;
+            border: 1px solid #cbd5e1;
         }
-        .btn-row { display: flex; gap: 6px; margin-top: 6px; }
-        .btn-row button { flex: 1; padding: 6px 8px; border-radius: 6px; border: none; font-size: 10px; font-weight: bold; cursor: pointer; color: #fff; }
-        .btn-load { background: #0284c7; }
-        .btn-default { background: #6366f1; }
-        .btn-clear { background: #475569; }
-        .stats-box { background: rgba(0,0,0,0.4); border-radius: 8px; padding: 8px; font-size: 10px; line-height: 1.55; color: #cbd5e1; margin-bottom: 8px; }
-        .preview-strip { font-size: 9.5px; color: #94a3b8; background: rgba(0,0,0,0.25); padding: 6px 8px; border-radius: 8px; margin-bottom: 8px; word-break: break-word; }
-        .footer-info { display: flex; justify-content: space-between; font-size: 10px; background: rgba(0,0,0,0.45); padding: 6px 10px; border-radius: 8px; color: #cbd5e1; }
-        .game-link-btn {
-            display: block; width: 100%; text-align: center; background: linear-gradient(135deg, #10b981, #059669);
-            color: white; text-decoration: none; padding: 6px; border-radius: 6px; font-size: 10px; font-weight: bold; margin-top: 8px;
+
+        .server-title {
+            font-size: 13px;
+            font-weight: 800;
+            color: #065f46;
+            margin-bottom: 4px;
+        }
+
+        .server-sub {
+            font-size: 11px;
+            color: #475569;
+            margin-bottom: 8px;
+        }
+
+        .connected-badge {
+            display: inline-block;
+            background: #a7f3d0;
+            color: #065f46;
+            font-size: 10px;
+            font-weight: 800;
+            padding: 3px 8px;
+            border-radius: 999px;
+            letter-spacing: 0.5px;
+        }
+
+        .mode-tabs {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 6px;
+            background: #ffffff;
+            padding: 6px;
+            border-radius: 14px;
+            margin-bottom: 12px;
+            box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+        }
+
+        .mode-btn {
+            border: none;
+            background: transparent;
+            color: #334155;
+            font-weight: 700;
+            font-size: 13px;
+            padding: 9px 4px;
+            border-radius: 10px;
+            cursor: pointer;
+            transition: 0.2s;
+        }
+
+        .mode-btn.active {
+            background: #d99b16;
+            color: #ffffff;
+            box-shadow: 0 4px 10px rgba(217, 155, 22, 0.35);
+        }
+
+        .box-label {
+            font-size: 11px;
+            font-weight: 700;
+            color: #475569;
+            margin-bottom: 5px;
+            display: block;
+        }
+
+        .input-box {
+            background: #ffffff;
+            border: 1px solid #cbd5e1;
+            border-radius: 12px;
+            padding: 10px 12px;
+            margin-bottom: 10px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .input-box input {
+            width: 100%;
+            border: none;
+            outline: none;
+            font-size: 14px;
+            font-weight: 600;
+            color: #0f172a;
+            background: transparent;
+        }
+
+        .analyzer-btn {
+            width: 100%;
+            border: none;
+            border-radius: 12px;
+            padding: 13px;
+            font-size: 14px;
+            font-weight: 800;
+            letter-spacing: 0.6px;
+            color: #ffffff;
+            background: linear-gradient(180deg, #e0a319, #c68808);
+            box-shadow: 0 5px 14px rgba(198, 136, 8, 0.3);
+            cursor: pointer;
+            margin-bottom: 12px;
+        }
+
+        .analyzer-btn:active {
+            transform: scale(0.99);
+        }
+
+        .center-card {
+            text-align: center;
+        }
+
+        .small-label {
+            font-size: 11px;
+            font-weight: 700;
+            color: #64748b;
+            letter-spacing: 0.6px;
+            margin-bottom: 6px;
+        }
+
+        .current-period-text {
+            font-size: 20px;
+            font-weight: 800;
+            color: #0f172a;
+            letter-spacing: 0.3px;
+        }
+
+        .current-number {
+            font-size: 38px;
+            font-weight: 900;
+            margin: 6px 0 10px;
+        }
+
+        .tag-pill {
+            display: inline-block;
+            padding: 7px 18px;
+            border-radius: 10px;
+            font-size: 12px;
+            font-weight: 800;
+            letter-spacing: 0.8px;
+        }
+
+        .tag-green { background: #dcfce7; color: #15803d; }
+        .tag-red { background: #fee2e2; color: #b91c1c; }
+        .tag-violet { background: #f3e8ff; color: #7e22ce; }
+
+        .reason-text {
+            margin-top: 8px;
+            font-size: 11px;
+            color: #64748b;
+            font-weight: 600;
+        }
+
+        .history-table-wrap {
+            background: #ffffff;
+            border-radius: 14px;
+            overflow: hidden;
+            box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
+            border: 1px solid #e2e8f0;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 12px;
+        }
+
+        thead th {
+            background: #24344d;
+            color: #ffffff;
+            padding: 10px 6px;
+            font-weight: 700;
+            text-align: center;
+            letter-spacing: 0.4px;
+        }
+
+        tbody td {
+            padding: 10px 6px;
+            text-align: center;
+            border-bottom: 1px solid #f1f5f9;
+            font-weight: 600;
+            color: #1e293b;
+        }
+
+        tbody tr:nth-child(even) {
+            background: #f8fafc;
+        }
+
+        .dot {
+            display: inline-block;
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            margin-right: 4px;
+        }
+
+        .dot-green { background: #16a34a; }
+        .dot-red { background: #dc2626; }
+        .dot-violet { background: #9333ea; }
+
+        .c-green { color: #16a34a; font-weight: 700; }
+        .c-red { color: #dc2626; font-weight: 700; }
+        .c-violet { color: #9333ea; font-weight: 700; }
+
+        .size-big { color: #d97706; font-weight: 800; }
+        .size-small { color: #0284c7; font-weight: 800; }
+
+        .bottom-nav {
+            position: fixed;
+            bottom: 0;
+            left: 50%;
+            transform: translateX(-50%);
+            width: 100%;
+            max-width: 440px;
+            background: #141824;
+            color: #94a3b8;
+            display: grid;
+            grid-template-columns: repeat(5, 1fr);
+            align-items: center;
+            padding: 8px 6px 10px;
+            font-size: 11px;
+            z-index: 50;
+        }
+
+        .nav-item {
+            text-align: center;
+            cursor: pointer;
+        }
+
+        .nav-item.active-center {
+            position: relative;
+            top: -14px;
+            background: #eab308;
+            color: #111827;
+            width: 52px;
+            height: 52px;
+            border-radius: 50%;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            margin: 0 auto;
+            font-weight: 800;
+            box-shadow: 0 4px 14px rgba(234, 179, 8, 0.45);
         }
     </style>
 </head>
 <body>
-    <iframe id="gameFrame" src="https://bdgwin37.com/#/register?invitationCode=8528414760979"></iframe>
-
-    <div id="panel">
-        <div class="panel-header" id="panelHeader">
-            <span>⚡ BDG Win 5-Pattern Panel</span>
-            <div class="controls">
-                <button onclick="changeSize(0.1)" title="Zoom In">+</button>
-                <button onclick="changeSize(-0.1)" title="Zoom Out">-</button>
-                <button onclick="toggleHide()" title="Minimize">_</button>
-            </div>
+    <div class="app-container">
+        <div class="top-bar">
+            <span id="liveClock">--:--</span>
+            <span>Mode: <strong id="activeModeLabel">1 Min</strong> • Timer: <strong id="modeCountdown">--s</strong></span>
         </div>
 
-        <div class="panel-body" id="panelBody">
-            <div class="info-box">
-                <span>Current Period:</span>
-                <strong id="prdDisplay" style="color: #38bdf8; font-size: 10px;">Loading...</strong>
-            </div>
+        <div class="card vip-card">
+            <span>👑 VIP DIAMOND PASS</span>
+            <span class="exp">Expires: 13 Jul 2029 &gt;</span>
+        </div>
 
-            <div class="result-grid">
-                <div class="result-card">
-                    <div class="label">TARGET SIZE</div>
-                    <div class="value" id="targetSize">--</div>
-                </div>
-                <div class="result-card">
-                    <div class="label">TARGET NUMBER</div>
-                    <div class="value" id="targetNum" style="color: #38bdf8;">--</div>
-                </div>
-            </div>
+        <div class="status-strip">
+            <span>🛡️ 10-RESULT COLLECTION ANALYZER</span>
+            <span>●</span>
+        </div>
 
-            <div class="box">
-                <label for="quickDigitInput">नया आया 1 अंक (0–9) जोड़ें (Enter दबाएँ):</label>
-                <div class="quick-row">
-                    <input type="number" id="quickDigitInput" min="0" max="9" placeholder="0–9" onkeydown="if(event.key==='Enter') appendSingleDigit()">
-                    <button onclick="appendSingleDigit()">+ जोड़ें</button>
-                </div>
-            </div>
+        <div class="server-box">
+            <div class="server-title">✓ PATTERN COLLECTION ENGINE READY</div>
+            <div class="server-sub">Enter Period + Last 10 Results → Click ANALYZER</div>
+            <span class="connected-badge">● CONNECTED</span>
+        </div>
 
-            <div class="box">
-                <label for="historyInput">पिछले 5 ताज़ा रिजल्ट डालें (या पूरी हिस्ट्री):</label>
-                <textarea id="historyInput" placeholder="उदाहरण: 5, 1, 3, 0, 7"></textarea>
-                <div class="row-controls">
-                    <span>पैटर्न छंटाई आकार:</span>
-                    <select id="patLenSelect" onchange="fetchState()">
-                        <option value="5" selected>5 अंक (Last 5)</option>
-                        <option value="4">4 अंक</option>
-                        <option value="3">3 अंक</option>
-                        <option value="2">2 अंक</option>
-                    </select>
-                </div>
-                <div class="btn-row">
-                    <button class="btn-load" onclick="loadLastFiveData()">5 पैटर्न छांटें</button>
-                    <button class="btn-default" onclick="resetDefaultData()">100 हिस्ट्री</button>
-                    <button class="btn-clear" onclick="clearHistoryData()">साफ़</button>
-                </div>
-            </div>
+        <div class="mode-tabs">
+            <button class="mode-btn" data-mode="30s" onclick="selectMode('30s')">30 Sec</button>
+            <button class="mode-btn active" data-mode="1m" onclick="selectMode('1m')">1 Min</button>
+            <button class="mode-btn" data-mode="3m" onclick="selectMode('3m')">3 Min</button>
+            <button class="mode-btn" data-mode="5m" onclick="selectMode('5m')">5 Min</button>
+        </div>
 
-            <div class="stats-box" id="statsSummary">लोड हो रहा है...</div>
-            <div class="preview-strip" id="previewStrip">ताज़ा 5 अंक: --</div>
+        <label class="box-label" for="periodBox">1. पीरियड नंबर (Period Number)</label>
+        <div class="input-box">
+            <span>🗓️</span>
+            <input type="text" id="periodBox" placeholder="Enter Period Number (e.g. 20261212100010552)" />
+        </div>
 
-            <div class="footer-info">
-                <span>Timer: <b id="secTime" style="color: #f43f5e;">--s</b></span>
-                <span>History: <b id="totalLogged" style="color: #10b981;">0 / 1000</b></span>
-            </div>
+        <label class="box-label" for="last10Box">2. पिछले 10 रिजल्ट (Last 10 Results, 0-9)</label>
+        <div class="input-box">
+            <span>📊</span>
+            <input type="text" id="last10Box" placeholder="e.g. 5, 9, 8, 8, 0, 1, 0, 6, 8, 4" />
+        </div>
 
-            <a href="https://bdgwin37.com/#/register?invitationCode=8528414760979" target="_blank" class="game-link-btn">🔗 Open Official Game Page</a>
+        <button class="analyzer-btn" onclick="runAnalyzer()">ANALYZER</button>
+
+        <div class="card center-card">
+            <div class="small-label">↻ CURRENT PERIOD</div>
+            <div class="current-period-text" id="currentPeriodDisplay">#20261212100010551</div>
+        </div>
+
+        <div class="card center-card">
+            <div class="small-label">◎ ANALYZED NEXT SUGGESTION</div>
+            <div class="current-number c-green" id="currentNumberDisplay">5</div>
+            <div class="tag-pill tag-green" id="currentTagDisplay">GREEN • BIG</div>
+            <div class="reason-text" id="reasonDisplay">10-Res: --</div>
+        </div>
+
+        <div class="history-table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>PERIOD</th>
+                        <th>NUMBER</th>
+                        <th>COLOR</th>
+                        <th>SIZE</th>
+                    </tr>
+                </thead>
+                <tbody id="historyBody"></tbody>
+            </table>
         </div>
     </div>
 
+    <div class="bottom-nav">
+        <div class="nav-item" onclick="scrollToTop()">🏠<br/>Home</div>
+        <div class="nav-item" onclick="scrollToHistory()">🕒<br/>History</div>
+        <div class="nav-item active-center" onclick="runAnalyzer()">✨<br/><span style="font-size:9px;">Analyzer</span></div>
+        <div class="nav-item" onclick="scrollToTop()">👛<br/>Wallet</div>
+        <div class="nav-item" onclick="scrollToTop()">👤<br/>Profile</div>
+    </div>
+
     <script>
-        const panel = document.getElementById('panel');
-        const header = document.getElementById('panelHeader');
-        const STORAGE_KEY = 'bdg_win_5pattern_v1';
-        let isDragging = false, startX, startY, currentScale = 1.0, activePeriod = null;
+        let currentMode = "1m";
+        const modeLabels = {
+            "30s": "30 Sec",
+            "1m": "1 Min",
+            "3m": "3 Min",
+            "5m": "5 Min"
+        };
+        const modeSeconds = {
+            "30s": 30,
+            "1m": 60,
+            "3m": 180,
+            "5m": 300
+        };
 
-        header.addEventListener('mousedown', dragStart);
-        document.addEventListener('mousemove', drag);
-        document.addEventListener('mouseup', dragEnd);
-        header.addEventListener('touchstart', dragStart, { passive: false });
-        document.addEventListener('touchmove', drag, { passive: false });
-        document.addEventListener('touchend', dragEnd);
-
-        function dragStart(e) {
-            if (['BUTTON', 'A', 'TEXTAREA', 'INPUT', 'SELECT'].includes(e.target.tagName)) return;
-            isDragging = true;
-            const cx = e.type === 'touchstart' ? e.touches[0].clientX : e.clientX;
-            const cy = e.type === 'touchstart' ? e.touches[0].clientY : e.clientY;
-            startX = cx - panel.offsetLeft;
-            startY = cy - panel.offsetTop;
-        }
-
-        function drag(e) {
-            if (!isDragging) return;
-            if (e.type === 'touchmove') e.preventDefault();
-            const cx = e.type === 'touchmove' ? e.touches[0].clientX : e.clientX;
-            const cy = e.type === 'touchmove' ? e.touches[0].clientY : e.clientY;
-            const maxX = Math.max(0, window.innerWidth - panel.offsetWidth * currentScale);
-            const maxY = Math.max(0, window.innerHeight - panel.offsetHeight * currentScale);
-            panel.style.left = Math.min(Math.max(0, cx - startX), maxX) + 'px';
-            panel.style.top = Math.min(Math.max(0, cy - startY), maxY) + 'px';
-        }
-
-        function dragEnd() { isDragging = false; }
-        function toggleHide() {
-            const body = document.getElementById('panelBody');
-            body.style.display = body.style.display === 'none' ? 'block' : 'none';
-        }
-        function changeSize(amount) {
-            currentScale = Math.min(1.25, Math.max(0.75, Number((currentScale + amount).toFixed(2))));
-            panel.style.transform = `scale(${currentScale})`;
-        }
-
-        function getWinGoLivePeriod() {
+        function getISTDate() {
             const now = new Date();
-            const utcTime = now.getTime() + (now.getTimezoneOffset() * 60000);
-            const istTime = new Date(utcTime + (3600000 * 5.5));
-            const dateStr = `${istTime.getFullYear()}${String(istTime.getMonth() + 1).padStart(2, '0')}${String(istTime.getDate()).padStart(2, '0')}`;
-            const startOfDay = new Date(istTime.getFullYear(), istTime.getMonth(), istTime.getDate());
-            const totalMinutesToday = Math.floor((istTime - startOfDay) / 60000);
-            return `${dateStr}1000${9671 + totalMinutesToday}`;
+            const utc = now.getTime() + now.getTimezoneOffset() * 60000;
+            return new Date(utc + 3600000 * 5.5);
         }
 
-        function getPatternLen() {
-            return parseInt(document.getElementById('patLenSelect').value || '5', 10);
+        function updateClockAndTimer() {
+            const ist = getISTDate();
+            const hh = String(ist.getHours()).padStart(2, "0");
+            const mm = String(ist.getMinutes()).padStart(2, "0");
+            document.getElementById("liveClock").innerText = `${hh}:${mm}`;
+
+            const startOfDay = new Date(ist.getFullYear(), ist.getMonth(), ist.getDate());
+            const elapsed = Math.floor((ist - startOfDay) / 1000);
+            const span = modeSeconds[currentMode];
+            const rem = span - (elapsed % span);
+            document.getElementById("modeCountdown").innerText = `${rem}s`;
         }
 
-        function saveLocalDigits(list) {
-            try { localStorage.setItem(STORAGE_KEY, JSON.stringify(list || [])); } catch (e) {}
-        }
+        function renderPayload(data) {
+            document.getElementById("periodBox").value = data.period || "";
+            document.getElementById("last10Box").value = data.last10_raw || "";
+            document.getElementById("currentPeriodDisplay").innerText = `#${data.period}`;
 
-        function renderPanel(data) {
-            document.getElementById('totalLogged').innerText = `${data.total} / 1000`;
-            const lookup = data.lookup || {};
-            const last5 = (data.last_5 && data.last_5.length) ? data.last_5.join(' - ') : '--';
-            const patStr = (lookup.recent_pattern && lookup.recent_pattern.length) ? lookup.recent_pattern.join(' - ') : '--';
-            const sizeEl = document.getElementById('targetSize');
-            sizeEl.innerText = lookup.next_size || '--';
-            sizeEl.style.color = lookup.next_size === 'BIG' ? '#10b981' : (lookup.next_size === 'SMALL' ? '#f43f5e' : '#f8fafc');
-            document.getElementById('targetNum').innerText =
-                (lookup.next_number !== null && lookup.next_number !== undefined) ? lookup.next_number : '--';
+            const a = data.analysis;
+            const numEl = document.getElementById("currentNumberDisplay");
+            const tagEl = document.getElementById("currentTagDisplay");
 
-            document.getElementById('statsSummary').innerHTML = `
-                <div><b>ताज़ा 5 रिजल्ट:</b> ${last5}</div>
-                <div><b>5-अंक पैटर्न:</b> ${patStr}</div>
-                <div><b>छांटकर मिलान:</b> ${lookup.reason || '--'}</div>
-                <div><b>अंतिम 20:</b> BIG ${data.recent_20_big_pct}% | SMALL ${data.recent_20_small_pct}%</div>
-                <div><b>स्ट्रीक:</b> ${data.streak_label} | <b>टॉप अंक:</b> ${data.top_digits}</div>
-            `;
-            const preview = data.preview || [];
-            document.getElementById('previewStrip').innerText =
-                preview.length ? `अंतिम ${preview.length} अंक: ${preview.join(', ')}` : 'ताज़ा 5 अंक: --';
-            if (Array.isArray(data.full_history)) saveLocalDigits(data.full_history);
-        }
+            numEl.innerText = a.number;
+            numEl.className = `current-number c-${a.color}`;
 
-        function fetchState() {
-            fetch(`/api/state?pattern_len=${getPatternLen()}`).then(r => r.json()).then(renderPanel).catch(console.error);
-        }
+            tagEl.innerText = `${a.color.toUpperCase()} • ${a.size}`;
+            tagEl.className = `tag-pill tag-${a.color}`;
 
-        function appendSingleDigit() {
-            const input = document.getElementById('quickDigitInput');
-            const num = parseInt(input.value, 10);
-            if (isNaN(num) || num < 0 || num > 9) return;
-            fetch('/api/append_digit', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ digit: num, pattern_len: getPatternLen() })
-            }).then(r => r.json()).then(d => { input.value = ''; renderPanel(d); }).catch(console.error);
-        }
+            document.getElementById("reasonDisplay").innerText =
+                `${a.reason} (Parsed: ${data.parsed_count}/10)`;
 
-        function loadLastFiveData() {
-            fetch('/api/append_batch', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ raw_data: document.getElementById('historyInput').value, pattern_len: getPatternLen() })
-            }).then(r => r.json()).then(renderPanel).catch(console.error);
-        }
-
-        function resetDefaultData() {
-            fetch('/api/reset_default', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ pattern_len: getPatternLen() })
-            }).then(r => r.json()).then(renderPanel).catch(console.error);
-        }
-
-        function clearHistoryData() {
-            document.getElementById('historyInput').value = '';
-            fetch('/api/clear_history', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ pattern_len: getPatternLen() })
-            }).then(r => r.json()).then(renderPanel).catch(console.error);
-        }
-
-        function restoreSavedIfAny() {
-            try {
-                const raw = localStorage.getItem(STORAGE_KEY);
-                if (raw) {
-                    const savedList = JSON.parse(raw);
-                    if (Array.isArray(savedList) && savedList.length > 0) {
-                        fetch('/api/load_history', {
-                            method: 'POST', headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ raw_data: savedList.join(','), pattern_len: getPatternLen() })
-                        }).then(r => r.json()).then(renderPanel).catch(fetchState);
-                        return;
-                    }
-                }
-            } catch (e) {}
-            fetchState();
-        }
-
-        function updateClockAndPeriod() {
-            const nowSec = new Date().getSeconds();
-            document.getElementById('secTime').innerText = (nowSec === 0 ? 0 : (60 - nowSec)) + 's';
-            const currentPeriod = getWinGoLivePeriod();
-            if (currentPeriod !== activePeriod) {
-                activePeriod = currentPeriod;
-                document.getElementById('prdDisplay').innerText = currentPeriod;
+            const tbody = document.getElementById("historyBody");
+            if (!data.history || data.history.length === 0) {
+                tbody.innerHTML = `<tr><td colspan="4" style="color:#64748b;">पिछले 10 रिजल्ट डालकर ANALYZER दबाएं</td></tr>`;
+                return;
             }
+
+            tbody.innerHTML = data.history.map(row => `
+                <tr>
+                    <td>#${row.period}</td>
+                    <td>${row.number}</td>
+                    <td class="c-${row.color}"><span class="dot dot-${row.color}"></span>${row.color}</td>
+                    <td class="${row.size === 'BIG' ? 'size-big' : 'size-small'}">${row.size}</td>
+                </tr>
+            `).join("");
         }
 
-        window.addEventListener('load', () => {
-            updateClockAndPeriod();
-            restoreSavedIfAny();
-            setInterval(updateClockAndPeriod, 1000);
+        async function loadMode(mode) {
+            const res = await fetch(`/api/mode?mode=${encodeURIComponent(mode)}`);
+            const data = await res.json();
+            renderPayload(data);
+        }
+
+        async function runAnalyzer() {
+            const period = document.getElementById("periodBox").value.trim();
+            const last10Raw = document.getElementById("last10Box").value.trim();
+
+            const res = await fetch("/api/analyze", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    mode: currentMode,
+                    period: period,
+                    last10_raw: last10Raw
+                })
+            });
+            const data = await res.json();
+            renderPayload(data);
+        }
+
+        function selectMode(mode) {
+            currentMode = mode;
+            document.getElementById("activeModeLabel").innerText = modeLabels[mode];
+            document.querySelectorAll(".mode-btn").forEach(btn => {
+                btn.classList.toggle("active", btn.dataset.mode === mode);
+            });
+            updateClockAndTimer();
+            loadMode(mode);
+        }
+
+        function scrollToTop() {
+            window.scrollTo({ top: 0, behavior: "smooth" });
+        }
+
+        function scrollToHistory() {
+            document.querySelector(".history-table-wrap").scrollIntoView({ behavior: "smooth" });
+        }
+
+        window.addEventListener("load", () => {
+            selectMode("1m");
+            setInterval(updateClockAndTimer, 1000);
         });
     </script>
 </body>
@@ -475,67 +697,38 @@ HTML_TEMPLATE = """
 """
 
 
-@app.route('/')
+@app.route("/")
 def index():
     return render_template_string(HTML_TEMPLATE)
 
 
-def respond_state(p_len):
-    p_len = max(2, min(6, p_len))
-    return jsonify(build_panel_payload(history_numbers, p_len))
+@app.route("/api/mode")
+def api_mode():
+    mode = request.args.get("mode", "1m")
+    if mode not in MODE_SPANS:
+        mode = "1m"
+    return jsonify(get_mode_payload(mode))
 
 
-@app.route('/api/state', methods=['GET'])
-def api_state():
-    return respond_state(request.args.get('pattern_len', default=5, type=int))
+@app.route("/api/analyze", methods=["POST"])
+def api_analyze():
+    payload = request.get_json(silent=True) or {}
+    mode = payload.get("mode", "1m")
+    if mode not in MODE_SPANS:
+        mode = "1m"
+
+    period = str(payload.get("period") or "").strip() or store["modes"][mode]["period"]
+    last10_raw = str(payload.get("last10_raw") or "").strip()
+
+    nums = parse_last_10(last10_raw)
+    mdata = store["modes"][mode]
+    mdata["period"] = period
+    mdata["last10_raw"] = last10_raw
+    mdata["history"] = build_history_from_list(period, nums)
+    save_store(store)
+
+    return jsonify(get_mode_payload(mode))
 
 
-@app.route('/api/append_digit', methods=['POST'])
-def api_append_digit():
-    global history_numbers
-    req = request.get_json(silent=True) or {}
-    digit = req.get('digit')
-    if isinstance(digit, int) and 0 <= digit <= 9:
-        history_numbers.append(digit)
-        history_numbers = history_numbers[-1000:]
-    return respond_state(int(req.get('pattern_len', 5) or 5))
-
-
-@app.route('/api/append_batch', methods=['POST'])
-def api_append_batch():
-    global history_numbers
-    req = request.get_json(silent=True) or {}
-    digits = parse_digits(req.get('raw_data', ''))
-    if digits:
-        history_numbers.extend(digits)
-        history_numbers = history_numbers[-1000:]
-    return respond_state(int(req.get('pattern_len', 5) or 5))
-
-
-@app.route('/api/load_history', methods=['POST'])
-def api_load_history():
-    global history_numbers
-    req = request.get_json(silent=True) or {}
-    history_numbers = parse_digits(req.get('raw_data', ''))[-1000:]
-    return respond_state(int(req.get('pattern_len', 5) or 5))
-
-
-@app.route('/api/reset_default', methods=['POST'])
-def api_reset_default():
-    global history_numbers
-    req = request.get_json(silent=True) or {}
-    history_numbers = list(DEFAULT_HISTORY)
-    return respond_state(int(req.get('pattern_len', 5) or 5))
-
-
-@app.route('/api/clear_history', methods=['POST'])
-def api_clear_history():
-    global history_numbers
-    req = request.get_json(silent=True) or {}
-    history_numbers = []
-    return respond_state(int(req.get('pattern_len', 5) or 5))
-
-
-if __name__ == '__main__':
-    debug_mode = os.environ.get("FLASK_DEBUG", "0") == "1"
-    app.run(host='0.0.0.0', port=5000, debug=debug_mode)
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=5000, debug=True)
