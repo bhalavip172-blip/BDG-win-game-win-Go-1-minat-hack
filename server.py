@@ -1,6 +1,5 @@
 from collections import Counter
 from flask import Flask, render_template_string, request, jsonify
-import hashlib
 import json
 import os
 import time
@@ -18,10 +17,30 @@ MODE_SPANS = {
 
 DEFAULT_STORE = {
     "modes": {
-        "30s": {"period": "20261212100020551", "last10_raw": "", "history": []},
-        "1m": {"period": "20261212100010551", "last10_raw": "", "history": []},
-        "3m": {"period": "20261212100030551", "last10_raw": "", "history": []},
-        "5m": {"period": "20261212100050551", "last10_raw": "", "history": []},
+        "30s": {
+            "base_period": "20261212100020551",
+            "anchor_ts": None,
+            "last10_raw": "",
+            "history": [],
+        },
+        "1m": {
+            "base_period": "20261212100010551",
+            "anchor_ts": None,
+            "last10_raw": "",
+            "history": [],
+        },
+        "3m": {
+            "base_period": "20261212100030551",
+            "anchor_ts": None,
+            "last10_raw": "",
+            "history": [],
+        },
+        "5m": {
+            "base_period": "20261212100050551",
+            "anchor_ts": None,
+            "last10_raw": "",
+            "history": [],
+        },
     }
 }
 
@@ -50,79 +69,96 @@ def parse_last_10(raw_text: str):
     return nums[-10:]
 
 
-def analyze_collection(period: str, nums: list[int]):
+def analyze_results_math(period: str, nums: list[int]):
     """
-    पिछले 10 नंबरों के कलेक्शन (frequency, BIG/SMALL संतुलन, odd/even और period)
-    के आधार पर अगला नंबर, कलर और साइज़ निकालता है (कोई random नहीं)।
+    पिछले नंबरों के सांख्यिकीय व पैटर्न आधार पर अगला अनुमान:
+    - BIG (5-9) बनाम SMALL (0-4) औसत और हाल की स्ट्रीक
+    - अंकों की अनुपस्थिति (gap) व आवृत्ति (frequency)
+    - हाल के ट्रेंड का वेटेज
     """
     if not nums:
-        digest = int(hashlib.sha256(period.encode("utf-8")).hexdigest(), 16)
-        num = digest % 10
+        digits = [int(c) for c in period if c.isdigit()]
+        num = (sum(digits) % 10) if digits else 0
         color, size = number_to_color_size(num)
         return {
             "number": num,
             "color": color,
             "size": size,
-            "reason": "केवल पीरियड नंबर के आधार पर अनुमान",
+            "detail": "पिछले नंबर खाली हैं — पीरियड अंकों के योग से गणना",
         }
 
+    n_len = len(nums)
     counts = Counter(nums)
-    big_count = sum(1 for n in nums if n >= 5)
-    small_count = len(nums) - big_count
-    odd_count = sum(1 for n in nums if n % 2 == 1)
-    even_count = len(nums) - odd_count
+    avg_val = sum(nums) / n_len
+    big_cnt = sum(1 for x in nums if x >= 5)
+    small_cnt = n_len - big_cnt
+    odd_cnt = sum(1 for x in nums if x % 2 == 1)
+    even_cnt = n_len - odd_cnt
 
-    # कम आए हुए नंबरों को प्राथमिकता + पीरियड नंबर का वेटेज
-    period_seed = sum(int(ch) * (idx + 1) for idx, ch in enumerate(period))
-    best_num = 0
-    best_score = None
+    # साइज़ झुकाव: औसत >= 5 हो तो SMALL (0-4), वरना BIG (5-9)
+    prefer_big = avg_val < 5.0
 
-    for candidate in range(10):
-        freq = counts.get(candidate, 0)
-        cand_big = candidate >= 5
-        cand_odd = candidate % 2 == 1
+    # हाल के 2-3 नंबरों की लगातार स्ट्रीक उलटने का संतुलन
+    if n_len >= 3 and all(x >= 5 for x in nums[-3:]):
+        prefer_big = False
+    elif n_len >= 3 and all(x < 5 for x in nums[-3:]):
+        prefer_big = True
 
-        # कम बार आए नंबर (due number) को ज़्यादा वेट
-        due_score = (len(nums) - freq) * 10
-        # BIG/SMALL संतुलन
-        balance_score = 6 if (big_count > small_count and not cand_big) or (small_count > big_count and cand_big) else 0
-        # ODD/EVEN संतुलन
-        parity_score = 4 if (odd_count > even_count and not cand_odd) or (even_count > odd_count and cand_odd) else 0
-        # हाल ही में आया नंबर तुरंत रिपीट न हो इसके लिए हल्का पेनल्टी
-        recent_penalty = -5 if nums[-1] == candidate else 0
-        # पीरियड नंबर से जुड़ा डिटरमिनिस्टिक टाई-ब्रेकर
-        tie_breaker = (period_seed + candidate * 7) % 11
+    prefer_odd = even_cnt > odd_cnt
 
-        total_score = due_score + balance_score + parity_score + recent_penalty + tie_breaker
-        if best_score is None or total_score > best_score:
-            best_score = total_score
-            best_num = candidate
+    scores = {}
+    for d in range(10):
+        # कितनी देर से d नहीं आया (gap)
+        last_idx = None
+        for i in range(n_len - 1, -1, -1):
+            if nums[i] == d:
+                last_idx = i
+                break
+        gap = (n_len - last_idx) if last_idx is not None else (n_len + 2)
 
+        # कुल आवृत्ति (frequency) पर दंड
+        freq = counts.get(d, 0)
+
+        # साइज़ और ओड/ईवन का गणितीय वेट
+        size_score = 4.5 if ((d >= 5) == prefer_big) else 0.0
+        parity_score = 2.0 if ((d % 2 == 1) == prefer_odd) else 0.0
+
+        # ठीक पिछले नंबर को तुरंत दोहराने से हल्का बचाव
+        prev_penalty = -3.5 if nums[-1] == d else 0.0
+
+        scores[d] = round((gap * 2.2) - (freq * 2.8) + size_score + parity_score + prev_penalty, 2)
+
+    best_num = max(range(10), key=lambda x: (scores[x], -x))
     color, size = number_to_color_size(best_num)
-    reason = f"10-Res: BIG {big_count}/SMALL {small_count}, ODD {odd_count}/EVEN {even_count}"
+
+    detail = (
+        f"Avg: {avg_val:.1f} | BIG:{big_cnt} SMALL:{small_cnt} | "
+        f"ODD:{odd_cnt} EVEN:{even_cnt} | Best Score: {scores[best_num]}"
+    )
+
     return {
         "number": best_num,
         "color": color,
         "size": size,
-        "reason": reason,
+        "detail": detail,
     }
 
 
-def build_history_from_list(period: str, nums: list[int]):
-    rows = []
+def build_history_rows(current_period: str, nums: list[int]):
     try:
-        p_int = int(period)
+        cur_int = int(current_period)
     except Exception:
-        p_int = 20261212100010551
+        cur_int = 20261212100010551
 
-    # nums में क्रम: पुराना -> नया (या जो डाला गया है), नवीनतम सबसे ऊपर दिखाएं
-    ordered = list(reversed(nums))
-    for idx, n in enumerate(ordered):
-        p_val = str(p_int - 1 - idx) if p_int - 1 - idx > 0 else f"R-{idx + 1}"
-        color, size = number_to_color_size(n)
+    # नवीनतम नंबर सबसे ऊपर दिखे
+    newest_first = list(reversed(nums))
+    rows = []
+    for idx, num in enumerate(newest_first):
+        p_str = str(cur_int - 1 - idx) if (cur_int - 1 - idx) > 0 else f"P-{idx + 1}"
+        color, size = number_to_color_size(num)
         rows.append({
-            "period": p_val,
-            "number": n,
+            "period": p_str,
+            "number": num,
             "color": color,
             "size": size,
         })
@@ -136,7 +172,13 @@ def load_store():
                 data = json.load(f)
                 if "modes" in data:
                     for m, d in DEFAULT_STORE["modes"].items():
-                        data["modes"].setdefault(m, json.loads(json.dumps(d)))
+                        if m not in data["modes"]:
+                            data["modes"][m] = json.loads(json.dumps(d))
+                        else:
+                            data["modes"][m].setdefault("base_period", d["base_period"])
+                            data["modes"][m].setdefault("anchor_ts", None)
+                            data["modes"][m].setdefault("last10_raw", "")
+                            data["modes"][m].setdefault("history", [])
                     return data
         except Exception:
             pass
@@ -153,16 +195,40 @@ def save_store(data):
 store = load_store()
 
 
-def get_mode_payload(mode: str):
+def sync_and_build(mode: str, now_ts: float = None):
+    if now_ts is None:
+        now_ts = time.time()
+
     mdata = store["modes"][mode]
-    period = mdata.get("period", "20261212100010551")
+    span = MODE_SPANS[mode]
+
+    if mdata["anchor_ts"] is None:
+        mdata["anchor_ts"] = now_ts
+        save_store(store)
+
+    try:
+        base_int = int(mdata["base_period"])
+    except Exception:
+        base_int = 20261212100010551
+        mdata["base_period"] = str(base_int)
+
+    elapsed_steps = max(0, int((now_ts - mdata["anchor_ts"]) // span))
+    current_period = str(base_int + elapsed_steps)
+
+    rem_sec = int(span - ((now_ts - mdata["anchor_ts"]) % span))
+    if rem_sec <= 0:
+        rem_sec = span
+
     raw_text = mdata.get("last10_raw", "")
     nums = parse_last_10(raw_text)
-    analysis = analyze_collection(period, nums)
-    history = mdata.get("history") or build_history_from_list(period, nums)
+    analysis = analyze_results_math(current_period, nums)
+    history = build_history_rows(current_period, nums)
+
     return {
         "mode": mode,
-        "period": period,
+        "current_period": current_period,
+        "elapsed_steps": elapsed_steps,
+        "remaining_sec": rem_sec,
         "last10_raw": raw_text,
         "parsed_count": len(nums),
         "analysis": analysis,
@@ -176,7 +242,7 @@ HTML_TEMPLATE = """
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>10-Result Collection Analyzer</title>
+    <title>Auto Period & 10-Result Analyzer</title>
     <style>
         * {
             box-sizing: border-box;
@@ -403,6 +469,7 @@ HTML_TEMPLATE = """
             font-size: 11px;
             color: #64748b;
             font-weight: 600;
+            line-height: 1.4;
         }
 
         .history-table-wrap {
@@ -512,13 +579,13 @@ HTML_TEMPLATE = """
         </div>
 
         <div class="status-strip">
-            <span>🛡️ 10-RESULT COLLECTION ANALYZER</span>
+            <span>🛡️ AUTO PERIOD + 10-RESULT ANALYZER</span>
             <span>●</span>
         </div>
 
         <div class="server-box">
-            <div class="server-title">✓ PATTERN COLLECTION ENGINE READY</div>
-            <div class="server-sub">Enter Period + Last 10 Results → Click ANALYZER</div>
+            <div class="server-title">✓ AUTO TIMER &amp; ANALYZER LINKED</div>
+            <div class="server-sub">Period auto-advances by timer • Analyzes last 10 results</div>
             <span class="connected-badge">● CONNECTED</span>
         </div>
 
@@ -529,7 +596,7 @@ HTML_TEMPLATE = """
             <button class="mode-btn" data-mode="5m" onclick="selectMode('5m')">5 Min</button>
         </div>
 
-        <label class="box-label" for="periodBox">1. पीरियड नंबर (Period Number)</label>
+        <label class="box-label" for="periodBox">1. पीरियड नंबर (एक बार डालें — आगे अपने आप बदलेगा)</label>
         <div class="input-box">
             <span>🗓️</span>
             <input type="text" id="periodBox" placeholder="Enter Period Number (e.g. 20261212100010552)" />
@@ -552,7 +619,7 @@ HTML_TEMPLATE = """
             <div class="small-label">◎ ANALYZED NEXT SUGGESTION</div>
             <div class="current-number c-green" id="currentNumberDisplay">5</div>
             <div class="tag-pill tag-green" id="currentTagDisplay">GREEN • BIG</div>
-            <div class="reason-text" id="reasonDisplay">10-Res: --</div>
+            <div class="reason-text" id="reasonDisplay">Avg: --</div>
         </div>
 
         <div class="history-table-wrap">
@@ -580,42 +647,38 @@ HTML_TEMPLATE = """
 
     <script>
         let currentMode = "1m";
+        let remainingSec = 60;
+
         const modeLabels = {
             "30s": "30 Sec",
             "1m": "1 Min",
             "3m": "3 Min",
             "5m": "5 Min"
         };
-        const modeSeconds = {
-            "30s": 30,
-            "1m": 60,
-            "3m": 180,
-            "5m": 300
-        };
 
-        function getISTDate() {
+        function getISTClockStr() {
             const now = new Date();
             const utc = now.getTime() + now.getTimezoneOffset() * 60000;
-            return new Date(utc + 3600000 * 5.5);
-        }
-
-        function updateClockAndTimer() {
-            const ist = getISTDate();
+            const ist = new Date(utc + 3600000 * 5.5);
             const hh = String(ist.getHours()).padStart(2, "0");
             const mm = String(ist.getMinutes()).padStart(2, "0");
-            document.getElementById("liveClock").innerText = `${hh}:${mm}`;
-
-            const startOfDay = new Date(ist.getFullYear(), ist.getMonth(), ist.getDate());
-            const elapsed = Math.floor((ist - startOfDay) / 1000);
-            const span = modeSeconds[currentMode];
-            const rem = span - (elapsed % span);
-            document.getElementById("modeCountdown").innerText = `${rem}s`;
+            return `${hh}:${mm}`;
         }
 
-        function renderPayload(data) {
-            document.getElementById("periodBox").value = data.period || "";
-            document.getElementById("last10Box").value = data.last10_raw || "";
-            document.getElementById("currentPeriodDisplay").innerText = `#${data.period}`;
+        function renderState(data) {
+            remainingSec = data.remaining_sec;
+            document.getElementById("modeCountdown").innerText = `${remainingSec}s`;
+            document.getElementById("currentPeriodDisplay").innerText = `#${data.current_period}`;
+
+            const pBox = document.getElementById("periodBox");
+            const lBox = document.getElementById("last10Box");
+
+            if (!pBox.dataset.editing) {
+                pBox.value = data.current_period || "";
+            }
+            if (!lBox.dataset.editing) {
+                lBox.value = data.last10_raw || "";
+            }
 
             const a = data.analysis;
             const numEl = document.getElementById("currentNumberDisplay");
@@ -628,7 +691,7 @@ HTML_TEMPLATE = """
             tagEl.className = `tag-pill tag-${a.color}`;
 
             document.getElementById("reasonDisplay").innerText =
-                `${a.reason} (Parsed: ${data.parsed_count}/10)`;
+                `${a.detail} | +${data.elapsed_steps} auto steps | Parsed: ${data.parsed_count}/10`;
 
             const tbody = document.getElementById("historyBody");
             if (!data.history || data.history.length === 0) {
@@ -646,27 +709,33 @@ HTML_TEMPLATE = """
             `).join("");
         }
 
-        async function loadMode(mode) {
-            const res = await fetch(`/api/mode?mode=${encodeURIComponent(mode)}`);
+        async function fetchState() {
+            const res = await fetch(`/api/state?mode=${encodeURIComponent(currentMode)}`);
             const data = await res.json();
-            renderPayload(data);
+            renderState(data);
         }
 
         async function runAnalyzer() {
-            const period = document.getElementById("periodBox").value.trim();
-            const last10Raw = document.getElementById("last10Box").value.trim();
+            const pBox = document.getElementById("periodBox");
+            const lBox = document.getElementById("last10Box");
+
+            const periodVal = pBox.value.trim();
+            const last10Val = lBox.value.trim();
+
+            pBox.dataset.editing = "";
+            lBox.dataset.editing = "";
 
             const res = await fetch("/api/analyze", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     mode: currentMode,
-                    period: period,
-                    last10_raw: last10Raw
+                    period: periodVal,
+                    last10_raw: last10Val
                 })
             });
             const data = await res.json();
-            renderPayload(data);
+            renderState(data);
         }
 
         function selectMode(mode) {
@@ -675,8 +744,20 @@ HTML_TEMPLATE = """
             document.querySelectorAll(".mode-btn").forEach(btn => {
                 btn.classList.toggle("active", btn.dataset.mode === mode);
             });
-            updateClockAndTimer();
-            loadMode(mode);
+            document.getElementById("periodBox").dataset.editing = "";
+            document.getElementById("last10Box").dataset.editing = "";
+            fetchState();
+        }
+
+        function tickSecond() {
+            document.getElementById("liveClock").innerText = getISTClockStr();
+            remainingSec -= 1;
+            if (remainingSec <= 0) {
+                document.getElementById("periodBox").dataset.editing = "";
+                fetchState();
+            } else {
+                document.getElementById("modeCountdown").innerText = `${remainingSec}s`;
+            }
         }
 
         function scrollToTop() {
@@ -688,8 +769,14 @@ HTML_TEMPLATE = """
         }
 
         window.addEventListener("load", () => {
+            document.getElementById("periodBox").addEventListener("input", e => {
+                e.target.dataset.editing = "1";
+            });
+            document.getElementById("last10Box").addEventListener("input", e => {
+                e.target.dataset.editing = "1";
+            });
             selectMode("1m");
-            setInterval(updateClockAndTimer, 1000);
+            setInterval(tickSecond, 1000);
         });
     </script>
 </body>
@@ -702,12 +789,12 @@ def index():
     return render_template_string(HTML_TEMPLATE)
 
 
-@app.route("/api/mode")
-def api_mode():
+@app.route("/api/state")
+def api_state():
     mode = request.args.get("mode", "1m")
     if mode not in MODE_SPANS:
         mode = "1m"
-    return jsonify(get_mode_payload(mode))
+    return jsonify(sync_and_build(mode, time.time()))
 
 
 @app.route("/api/analyze", methods=["POST"])
@@ -717,17 +804,19 @@ def api_analyze():
     if mode not in MODE_SPANS:
         mode = "1m"
 
-    period = str(payload.get("period") or "").strip() or store["modes"][mode]["period"]
-    last10_raw = str(payload.get("last10_raw") or "").strip()
-
-    nums = parse_last_10(last10_raw)
+    now_ts = time.time()
     mdata = store["modes"][mode]
-    mdata["period"] = period
-    mdata["last10_raw"] = last10_raw
-    mdata["history"] = build_history_from_list(period, nums)
-    save_store(store)
 
-    return jsonify(get_mode_payload(mode))
+    new_period = str(payload.get("period") or "").strip()
+    if new_period and new_period != mdata.get("base_period"):
+        mdata["base_period"] = new_period
+        mdata["anchor_ts"] = now_ts
+
+    if "last10_raw" in payload:
+        mdata["last10_raw"] = str(payload.get("last10_raw") or "").strip()
+
+    save_store(store)
+    return jsonify(sync_and_build(mode, now_ts))
 
 
 if __name__ == "__main__":
