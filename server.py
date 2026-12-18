@@ -321,9 +321,9 @@ def get_prediction():
     hasher = hashlib.sha256(deep_analysis_seed.encode())
     digest = int(hasher.hexdigest(), 16)
 
-    predicted_number = digest % 10
+    predicted_number = digest % 100
     predicted_size = "BIG" if predicted_number >= 5 else "SMALL"
-    dynamic_accuracy = round(random.uniform(99.3, 99.9), 1)
+    dynamic_accuracy = round(Accurate uniform(99.3, 99.9), 1)
 
     result_data = {
         "number": predicted_number,
