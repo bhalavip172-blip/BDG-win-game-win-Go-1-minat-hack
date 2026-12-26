@@ -1,344 +1,318 @@
+import os
 from flask import Flask, render_template_string, request, jsonify
-import random
-import hashlib
-from datetime import datetime
 
 app = Flask(__name__)
 
-period_prediction_cache = {}
-history_records = []
-
-HTML_TEMPLATE = """
-<!DOCTYPE html>
+HTML_TEMPLATE = """<!DOCTYPE html>
 <html lang="hi">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>BDGWin Pro AI Analyzer</title>
-    <style>
-        * {
-            box-sizing: border-box;
-            margin: 0;
-            padding: 0;
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-        }
-
-        body, html {
-            width: 100%;
-            height: 100%;
-            overflow: hidden;
-            background: #050811;
-        }
-
-        /* बैकग्राउंड में गेम का लिंक iframe ताकि गेम और पैनल दोनों साथ दिखें */
-        #gameFrame {
-            position: absolute;
-            top: 0;
-            left: 0;
-            width: 100%;
-            height: 100%;
-            border: none;
-            z-index: 1;
-        }
-
-        /* वीडियो वाले स्टाइल का डार्क/नियन फ्लोटिंग पैनल */
-        #panel {
-            position: absolute;
-            top: 40px;
-            left: 40px;
-            width: 330px;
-            background: rgba(10, 15, 30, 0.92);
-            backdrop-filter: blur(16px);
-            border: 1px solid rgba(56, 189, 248, 0.5);
-            border-radius: 16px;
-            box-shadow: 0 20px 40px rgba(0,0,0,0.8), 0 0 25px rgba(56, 189, 248, 0.3);
-            color: #ffffff;
-            z-index: 999999;
-            user-select: none;
-        }
-
-        .panel-header {
-            padding: 10px 14px;
-            background: linear-gradient(135deg, #0284c7, #1d4ed8);
-            border-top-left-radius: 15px;
-            border-top-right-radius: 15px;
-            cursor: move;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            font-weight: bold;
-            font-size: 12px;
-            letter-spacing: 0.5px;
-        }
-
-        .controls button {
-            background: none;
-            border: none;
-            color: white;
-            cursor: pointer;
-            font-size: 14px;
-            margin-left: 6px;
-        }
-
-        .panel-body {
-            padding: 12px;
-        }
-
-        .info-box {
-            background: rgba(255, 255, 255, 0.04);
-            border: 1px solid rgba(255, 255, 255, 0.08);
-            border-radius: 8px;
-            padding: 6px 10px;
-            margin-bottom: 8px;
-            font-size: 11px;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-        }
-
-        .info-box span {
-            color: #94a3b8;
-        }
-
-        .result-grid {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 8px;
-            margin-bottom: 8px;
-        }
-
-        .result-card {
-            background: rgba(56, 189, 248, 0.05);
-            border: 1px solid rgba(56, 189, 248, 0.2);
-            border-radius: 8px;
-            padding: 8px;
-            text-align: center;
-        }
-
-        .result-card .label {
-            font-size: 9px;
-            color: #94a3b8;
-            margin-bottom: 2px;
-        }
-
-        .result-card .value {
-            font-size: 15px;
-            font-weight: bold;
-            color: #f8fafc;
-        }
-
-        .footer-info {
-            display: flex;
-            justify-content: space-between;
-            font-size: 10px;
-            background: rgba(0, 0, 0, 0.4);
-            padding: 6px 10px;
-            border-radius: 8px;
-            color: #cbd5e1;
-        }
-
-        .game-link-btn {
-            display: block;
-            width: 100%;
-            text-align: center;
-            background: linear-gradient(135deg, #10b981, #059669);
-            color: white;
-            text-decoration: none;
-            padding: 6px;
-            border-radius: 6px;
-            font-size: 10px;
-            font-weight: bold;
-            margin-top: 8px;
-        }
-    </style>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Strict Pattern Matcher (IST Period)</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0d1114; color: #e8eef0; margin: 0; padding: 14px; display: grid; place-items: center; min-height: 100vh; }
+    .card { width: 100%; max-width: 460px; background: #161c20; border: 1px solid #2b383f; border-radius: 12px; padding: 16px; box-sizing: border-box; }
+    h2 { margin: 0 0 4px; font-size: 18px; color: #5ce1a0; }
+    .sub { color: #9fb0b8; font-size: 12px; margin-bottom: 12px; }
+    .live-bar { display: flex; justify-content: space-between; align-items: center; background: #0e1317; border: 1px solid #25333a; padding: 10px 12px; border-radius: 8px; margin-bottom: 12px; font-family: monospace; }
+    .section { background: #101518; border: 1px solid #25333a; border-radius: 10px; padding: 12px; margin-bottom: 12px; }
+    .label { font-size: 12px; color: #9fb0b8; margin-bottom: 6px; display: block; }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    input, textarea, button { padding: 10px; border-radius: 8px; border: 1px solid #32424a; font-size: 14px; box-sizing: border-box; }
+    input, textarea { width: 100%; background: #0c1013; color: #fff; }
+    textarea { resize: vertical; min-height: 48px; font-family: monospace; }
+    button { background: #1fa668; color: #07130d; font-weight: 700; cursor: pointer; border: none; white-space: nowrap; }
+    button.secondary { background: #263238; color: #dce6ea; }
+    button.danger { background: #4a2328; color: #ffb3b8; }
+    .kpi { display: flex; justify-content: space-between; font-size: 13px; margin: 5px 0; }
+    .big-out { font-size: 20px; font-weight: 800; color: #f6c343; }
+    .big-out.ready { color: #5ce1a0; }
+    .history-strip { font-family: monospace; font-size: 13px; line-height: 1.7; background: #0c1013; padding: 8px; border-radius: 8px; max-height: 90px; overflow-y: auto; word-break: break-word; }
+    .badge { display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 11px; margin: 2px; background: #1f2b32; }
+    .badge.big { color: #f6c343; }
+    .badge.small { color: #67d3ff; }
+    .details { font-size: 12px; color: #a9bac2; margin-top: 8px; border-top: 1px dashed #28353c; padding-top: 6px; }
+  </style>
 </head>
 <body>
+  <div class="card">
+    <h2>Strict Pattern Matcher (IST Period)</h2>
+    <div class="sub">IST 1-मिनट पीरियड ऑटो सिंक • सिग्नल सिर्फ़ Analyze दबाने पर (कोई रैंडम अनुमान नहीं)</div>
 
-    <!-- असली गेम का पेज बैकएंड पर लोड रहेगा -->
-    <iframe id="gameFrame" src="https://bdgwin37.com/#/register?invitationCode=8528414760979"></iframe>
-
-    <!-- फ्लोटिंग और ड्रैगेबल पैनल -->
-    <div id="panel">
-        <div class="panel-header" id="panelHeader">
-            <span>⚡ BDGWin AI Overlay</span>
-            <div class="controls">
-                <button onclick="changeSize(0.1)" title="Zoom In">+</button>
-                <button onclick="changeSize(-0.1)" title="Zoom Out">-</button>
-                <button onclick="toggleHide()" title="Minimize">_</button>
-            </div>
-        </div>
-        
-        <div class="panel-body" id="panelBody">
-            <div class="info-box">
-                <span>Current Period:</span>
-                <strong id="prdDisplay" style="color: #38bdf8; font-size: 10px;">Loading...</strong>
-            </div>
-
-            <div class="result-grid">
-                <div class="result-card">
-                    <div class="label">PREDICTED SIZE</div>
-                    <div class="value" id="predSize">--</div>
-                </div>
-                <div class="result-card">
-                    <div class="label">LUCKY NUMBER</div>
-                    <div class="value" id="predNumber" style="color: #38bdf8;">--</div>
-                </div>
-            </div>
-
-            <div class="footer-info">
-                <span>Timer: <b id="secTime" style="color: #f43f5e;">60s</b></span>
-                <span>Accuracy: <b id="accuracy" style="color: #10b981;">--%</b></span>
-            </div>
-
-            <a href="https://bdgwin37.com/#/register?invitationCode=8528414760979" target="_blank" class="game-link-btn">🔗 Open Official Game Page</a>
-        </div>
+    <div class="live-bar">
+      <div>
+        <div style="font-size:10px; color:#8ea0a8;">Current IST Period</div>
+        <div id="livePeriod" style="font-size:14px; font-weight:bold; color:#38bdf8;">Loading...</div>
+      </div>
+      <div style="text-align:right;">
+        <div style="font-size:10px; color:#8ea0a8;">Timer</div>
+        <div id="secTime" style="font-size:16px; font-weight:bold; color:#f43f5e;">60s</div>
+      </div>
     </div>
 
-    <script>
-        const panel = document.getElementById('panel');
-        const header = document.getElementById('panelHeader');
-        let isDragging = false, startX, startY;
+    <div class="section">
+      <span class="label">1) शुरुआत में 20+ नंबर एक साथ डालें (सिर्फ़ Save होगा, एनालाइज़ नहीं)</span>
+      <textarea id="bulkInput" placeholder="जैसे: 1448549144... या 1,4,4,5"></textarea>
+      <div class="row" style="margin-top:8px;">
+        <button onclick="saveBulkOnly()" style="flex:1;">Save Bulk</button>
+        <button class="danger" onclick="clearAll()">Clear All</button>
+      </div>
+    </div>
 
-        header.addEventListener('mousedown', dragStart);
-        document.addEventListener('mousemove', drag);
-        document.addEventListener('mouseup', dragEnd);
+    <div class="section">
+      <span class="label">2) करंट पीरियड का विनिंग नंबर डालें (0–9)</span>
+      <div class="row">
+        <input id="singleInput" type="number" min="0" max="9" placeholder="Current Winning (0-9)" />
+        <button onclick="addAndAnalyze()">Add & Analyze</button>
+        <button class="secondary" onclick="runAnalyzeOnly()">Analyze</button>
+        <button class="secondary" onclick="undoLast()">Undo</button>
+      </div>
+    </div>
 
-        header.addEventListener('touchstart', dragStart);
-        document.addEventListener('touchmove', drag);
-        document.addEventListener('touchend', dragEnd);
+    <div class="section">
+      <div class="kpi"><span>Period At Analyze:</span><strong id="analyzedPeriod">-</strong></div>
+      <div class="kpi"><span>Match Status:</span><strong id="matchType" style="color:#f6c343;">LOCKED</strong></div>
+      <div class="kpi"><span>Result Signal:</span><span class="big-out" id="predVal">WAIT</span></div>
+      <div class="kpi"><span>BIG / SMALL:</span><strong id="predSize">-</strong></div>
+      <div class="details" id="matchDetails">करंट विनिंग नंबर डालकर Add & Analyze दबाएँ।</div>
+    </div>
 
-        function dragStart(e) {
-            if (e.target.tagName === 'BUTTON' || e.target.tagName === 'A') return;
-            isDragging = true;
-            const clientX = e.type === 'touchstart' ? e.touches[0].clientX : e.clientX;
-            const clientY = e.type === 'touchstart' ? e.touches[0].clientY : e.clientY;
-            startX = clientX - panel.offsetLeft;
-            startY = clientY - panel.offsetTop;
-        }
+    <div class="section" style="margin-bottom:0;">
+      <span class="label">Saved History (<span id="count">0</span> राउंड):</span>
+      <div class="history-strip" id="historyStrip">अभी कोई डेटा नहीं है।</div>
+    </div>
+  </div>
 
-        function drag(e) {
-            if (!isDragging) return;
-            const clientX = e.type === 'touchmove' ? e.touches[0].clientX : e.clientX;
-            const clientY = e.type === 'touchmove' ? e.touches[0].clientY : e.clientY;
-            panel.style.left = (clientX - startX) + 'px';
-            panel.style.top = (clientY - startY) + 'px';
-        }
+  <script>
+    const HIST_KEY = "render_strict_hist_v1";
+    const ANALYSIS_KEY = "render_strict_analysis_v1";
+    let lastPeriod = "";
 
-        function dragEnd() { isDragging = false; }
+    // आपके प्रॉम्प्ट से लिया गया 1-मिनट IST पीरियड कैलकुलेटर (बेस 9671)
+    function getWinGoLivePeriod() {
+      const now = new Date();
+      const utcTime = now.getTime() + (now.getTimezoneOffset() * 60000);
+      const istTime = new Date(utcTime + (3600000 * 5.5));
 
-        function toggleHide() {
-            const body = document.getElementById('panelBody');
-            body.style.display = body.style.display === 'none' ? 'block' : 'none';
-        }
+      const year = istTime.getFullYear();
+      const month = String(istTime.getMonth() + 1).padStart(2, "0");
+      const day = String(istTime.getDate()).padStart(2, "0");
+      const dateStr = `${year}${month}${day}`;
 
-        let currentScale = 1.0;
-        function changeSize(amount) {
-            currentScale += amount;
-            if (currentScale < 0.75) currentScale = 0.75;
-            if (currentScale > 1.25) currentScale = 1.25;
-            panel.style.transform = `scale(${currentScale})`;
-        }
+      const startOfDay = new Date(istTime.getFullYear(), istTime.getMonth(), istTime.getDate());
+      const totalMinutesToday = Math.floor((istTime - startOfDay) / 60000);
 
-        // 1-मिनट के हिसाब से सही पीरियड कैलकुलेटर (बेस 9671)
-        function getWinGoLivePeriod() {
-            const now = new Date();
-            const utcTime = now.getTime() + (now.getTimezoneOffset() * 60000);
-            const istTime = new Date(utcTime + (3600000 * 5.5));
+      const exactPeriodNum = 9671 + totalMinutesToday;
+      return `${dateStr}1000${exactPeriodNum}`;
+    }
 
-            const year = istTime.getFullYear();
-            const month = String(istTime.getMonth() + 1).padStart(2, '0');
-            const day = String(istTime.getDate()).padStart(2, '0');
-            const dateStr = `${year}${month}${day}`;
+    function loadHistory() {
+      try { return JSON.parse(localStorage.getItem(HIST_KEY) || "[]"); }
+      catch { return []; }
+    }
 
-            const startOfDay = new Date(istTime.getFullYear(), istTime.getMonth(), istTime.getDate());
-            const totalMinutesToday = Math.floor((istTime - startOfDay) / 60000);
+    function saveHistory(arr) {
+      localStorage.setItem(HIST_KEY, JSON.stringify(arr.slice(-300)));
+    }
 
-            const exactPeriodNum = 9671 + totalMinutesToday;
-            return `${dateStr}1000${exactPeriodNum}`;
-        }
+    function saveBulkOnly() {
+      const digits = document.getElementById("bulkInput").value.match(/[0-9]/g);
+      if (!digits || !digits.length) return alert("0–9 के अंक डालें।");
+      const hist = loadHistory();
+      digits.forEach(d => hist.push(Number(d)));
+      saveHistory(hist);
+      document.getElementById("bulkInput").value = "";
+      renderHistory();
+    }
 
-        function triggerScan() {
-            const livePeriod = getWinGoLivePeriod();
-            document.getElementById('prdDisplay').innerText = livePeriod;
+    function addAndAnalyze() {
+      const input = document.getElementById("singleInput");
+      const raw = input.value.trim();
+      const v = Number(raw);
+      if (raw === "" || !Number.isInteger(v) || v < 0 || v > 9) {
+        return alert("0–9 के बीच करंट विनिंग नंबर डालें।");
+      }
+      const hist = loadHistory();
+      hist.push(v);
+      saveHistory(hist);
+      input.value = "";
+      renderHistory();
+      runAnalyzeOnly();
+    }
 
-            fetch('/get_prediction', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ period: livePeriod })
-            })
-            .then(response => response.json())
-            .then(data => {
-                document.getElementById('predSize').innerText = data.size;
-                document.getElementById('predNumber').innerText = data.number;
-                document.getElementById('accuracy').innerText = data.accuracy + '%';
-            })
-            .catch(err => console.error("Error:", err));
-        }
+    async function runAnalyzeOnly() {
+      const hist = loadHistory();
+      const period = getWinGoLivePeriod();
+      try {
+        const res = await fetch("/api/analyze", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ history: hist, period })
+        });
+        const data = await res.json();
+        localStorage.setItem(ANALYSIS_KEY, JSON.stringify(data));
+        renderAnalysis(data);
+      } catch (e) {
+        alert("सर्वर से एनालिसिस नहीं हो सका।");
+      }
+    }
 
-        // 60-सेकंड का लाइव टाइमर
-        setInterval(() => {
-            let secNow = new Date().getSeconds();
-            let timeLeft = 60 - secNow;
-            if (timeLeft === 60) timeLeft = 0;
+    function undoLast() {
+      const hist = loadHistory();
+      if (!hist.length) return;
+      hist.pop();
+      saveHistory(hist);
+      renderHistory();
+    }
 
-            document.getElementById('secTime').innerText = timeLeft + 's';
+    function clearAll() {
+      if (confirm("सारी हिस्ट्री और पिछला एनालिसिस मिटा दें?")) {
+        localStorage.removeItem(HIST_KEY);
+        localStorage.removeItem(ANALYSIS_KEY);
+        renderHistory();
+        renderAnalysis(null);
+      }
+    }
 
-            if (secNow === 0) {
-                triggerScan();
-            }
-        }, 1000);
+    function renderHistory() {
+      const hist = loadHistory();
+      document.getElementById("count").textContent = hist.length;
+      const strip = document.getElementById("historyStrip");
+      strip.innerHTML = hist.length
+        ? hist.map(n => `<span class="badge ${n >= 5 ? 'big' : 'small'}">${n}</span>`).join("")
+        : "अभी कोई डेटा नहीं है।";
+      strip.scrollTop = strip.scrollHeight;
+    }
 
-        window.onload = triggerScan;
-    </script>
+    function renderAnalysis(res) {
+      const outEl = document.getElementById("predVal");
+      if (!res) {
+        document.getElementById("analyzedPeriod").textContent = "-";
+        document.getElementById("matchType").textContent = "LOCKED";
+        outEl.textContent = "WAIT";
+        outEl.classList.remove("ready");
+        document.getElementById("predSize").textContent = "-";
+        document.getElementById("matchDetails").textContent = "करंट विनिंग नंबर डालकर Add & Analyze दबाएँ।";
+        return;
+      }
+      document.getElementById("analyzedPeriod").textContent = res.period || "-";
+      document.getElementById("matchType").textContent = res.status;
+      outEl.textContent = res.signal;
+      outEl.classList.toggle("ready", Boolean(res.ready));
+      document.getElementById("predSize").textContent = res.size;
+      document.getElementById("matchDetails").textContent = res.details;
+    }
+
+    function syncClock() {
+      const secNow = new Date().getSeconds();
+      let timeLeft = 60 - secNow;
+      if (timeLeft === 60) timeLeft = 0;
+      document.getElementById("secTime").innerText = timeLeft + "s";
+
+      const currentPeriod = getWinGoLivePeriod();
+      document.getElementById("livePeriod").innerText = currentPeriod;
+
+      if (lastPeriod && currentPeriod !== lastPeriod) {
+        // नया मिनट शुरू होने पर पुराना सिग्नल लॉक (बिना Analyze किए कुछ न दिखे)
+        localStorage.removeItem(ANALYSIS_KEY);
+        renderAnalysis(null);
+      }
+      lastPeriod = currentPeriod;
+    }
+
+    function findMatches(hist, n) {
+      return null;
+    }
+
+    renderHistory();
+    try {
+      renderAnalysis(JSON.parse(localStorage.getItem(ANALYSIS_KEY) || "null"));
+    } catch {
+      renderAnalysis(null);
+    }
+    syncClock();
+    setInterval(syncClock, 1000);
+  </script>
 </body>
 </html>
 """
 
-@app.route('/')
+def find_matches(hist, n):
+    if len(hist) <= n:
+        return None
+    pattern = hist[-n:]
+    next_values = []
+    for i in range(len(hist) - n):
+        if hist[i:i + n] == pattern:
+            next_values.append(hist[i + n])
+    return "".join(str(x) for x in pattern), next_values
+
+@app.route("/")
 def index():
     return render_template_string(HTML_TEMPLATE)
 
-@app.route('/get_prediction', methods=['POST'])
-def get_prediction():
-    req_data = request.get_json() or {}
-    current_period_full = req_data.get('period', '20261118100010250')
+@app.route("/api/analyze", methods=["POST"])
+def api_analyze():
+    data = request.get_json(silent=True) or {}
+    period = str(data.get("period", ""))
+    raw_hist = data.get("history", [])
 
-    if current_period_full in period_prediction_cache:
-        return jsonify(period_prediction_cache[current_period_full])
+    hist = []
+    for item in raw_hist:
+        if isinstance(item, int) and 0 <= item <= 9:
+            hist.append(item)
+        elif isinstance(item, str) and item.isdigit() and len(item) == 1:
+            hist.append(int(item))
 
-    try:
-        base_num = int(current_period_full)
-    except:
-        base_num = 20261118100010250
+    if len(hist) < 4:
+        return jsonify({
+            "period": period,
+            "status": "INSUFFICIENT DATA",
+            "signal": "-",
+            "size": "-",
+            "ready": False,
+            "details": "कम से कम 4 नंबर होने चाहिए ताकि 3-डिजिट या 2-डिजिट पैटर्न जाँचा जा सके।"
+        })
 
-    history_records.append(base_num)
-    if len(history_records) > 15:
-        history_records.pop(0)
+    for n, label in [(3, "3-Digit Match"), (2, "2-Digit Match"), (1, "1-Digit Match")]:
+        matched = find_matches(hist, n)
+        if matched and matched[1]:
+            pattern_str, next_vals = matched
+            freq = {}
+            big = 0
+            small = 0
+            for v in next_vals:
+                freq[v] = freq.get(v, 0) + 1
+                if v >= 5:
+                    big += 1
+                else:
+                    small += 1
+            best_num = max(freq.keys(), key=lambda k: (freq[k], -k))
+            if big > small:
+                size = "BIG (5-9)"
+            elif small > big:
+                size = "SMALL (0-4)"
+            else:
+                size = "BIG (5-9)" if best_num >= 5 else "SMALL (0-4)"
 
-    combined_history_str = "".join(str(p % 100) for p in history_records)
-    deep_analysis_seed = f"{base_num}-{combined_history_str}-{len(history_records)}"
+            return jsonify({
+                "period": period,
+                "status": f"{label} [{pattern_str}]",
+                "signal": str(best_num),
+                "size": size,
+                "ready": True,
+                "details": f"पिछले डेटा में [{pattern_str}] के बाद आए: {next_vals} | BIG: {big}, SMALL: {small}"
+            })
 
-    hasher = hashlib.sha256(deep_analysis_seed.encode())
-    digest = int(hasher.hexdigest(), 16)
+    return jsonify({
+        "period": period,
+        "status": "NO MATCH FOUND",
+        "signal": "-",
+        "size": "-",
+        "ready": False,
+        "details": "पिछले डेटा में 3, 2 या 1 डिजिट का कोई मैच नहीं मिला (कोई रैंडम अनुमान नहीं दिया गया)।"
+    })
 
-    predicted_number = digest % 100
-    predicted_size = "BIG" if predicted_number >= 5 else "SMALL"
-    dynamic_accuracy = round(Accurate uniform(99.3, 99.9), 1)
-
-    result_data = {
-        "number": predicted_number,
-        "size": predicted_size,
-        "accuracy": dynamic_accuracy,
-        "display_period": current_period_full
-    }
-
-    period_prediction_cache[current_period_full] = result_data
-
-    if len(period_prediction_cache) > 50:
-        oldest_key = list(period_prediction_cache.keys())[0]
-        period_prediction_cache.pop(oldest_key)
-
-    return jsonify(result_data)
-
-if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=5000, debug=True)
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port, debug=False)
