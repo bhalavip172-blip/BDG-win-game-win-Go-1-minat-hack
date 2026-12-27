@@ -241,24 +241,25 @@ HTML_TEMPLATE = """
 
         // 1-मिनट के हिसाब से सही पीरियड कैलकुलेटर (बेस 9671)
         function getWinGoLivePeriod() {
-            const now = new Date();
-            const utcTime = now.getTime() + (now.getTimezoneOffset() * 60000);
-            const istTime = new Date(utcTime + (3600000 * 5.5));
+            const istMs = Date.now() + (3600000 * 5.5);
+            const istTime = new Date(istMs);
 
-            const year = istTime.getFullYear();
-            const month = String(istTime.getMonth() + 1).padStart(2, '0');
-            const day = String(istTime.getDate()).padStart(2, '0');
+            const year = istTime.getUTCFullYear();
+            const month = String(istTime.getUTCMonth() + 1).padStart(2, '0');
+            const day = String(istTime.getUTCDate()).padStart(2, '0');
             const dateStr = `${year}${month}${day}`;
 
-            const startOfDay = new Date(istTime.getFullYear(), istTime.getMonth(), istTime.getDate());
-            const totalMinutesToday = Math.floor((istTime - startOfDay) / 60000);
+            const totalMinutesToday = Math.floor((istMs % 86400000) / 60000);
 
             const exactPeriodNum = 9671 + totalMinutesToday;
             return `${dateStr}1000${exactPeriodNum}`;
         }
 
+        let lastSyncedPeriod = "";
+
         function triggerScan() {
             const livePeriod = getWinGoLivePeriod();
+            lastSyncedPeriod = livePeriod;
             document.getElementById('prdDisplay').innerText = livePeriod;
 
             fetch('/get_prediction', {
@@ -275,7 +276,7 @@ HTML_TEMPLATE = """
             .catch(err => console.error("Error:", err));
         }
 
-        // 60-सेकंड का लाइव टाइमर (1 सेकंड आगे)
+        // 60-सेकंड का लाइव टाइमर (1 सेकंड आगे + पीरियड तुरंत सिंक)
         setInterval(() => {
             let secNow = (new Date().getSeconds() + 1) % 60;
             let timeLeft = 60 - secNow;
@@ -283,7 +284,10 @@ HTML_TEMPLATE = """
 
             document.getElementById('secTime').innerText = timeLeft + 's';
 
-            if (secNow === 0) {
+            const currentPeriod = getWinGoLivePeriod();
+            document.getElementById('prdDisplay').innerText = currentPeriod;
+
+            if (secNow === 0 || currentPeriod !== lastSyncedPeriod) {
                 triggerScan();
             }
         }, 1000);
